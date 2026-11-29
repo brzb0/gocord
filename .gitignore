@@ -1,0 +1,12 @@
+# Binarios generados al compilar los ejemplos
+*.exe
+*.test
+
+# Cobertura de tests
+coverage.out
+coverage.html
+
+# Secrets locales (DISCORD_TOKEN)
+.env
+.env.*
+!.env.example

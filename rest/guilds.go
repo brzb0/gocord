@@ -1,0 +1,196 @@
+package rest
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strconv"
+
+	"github.com/brzb0/gocord/discord"
+)
+
+// GuildService covers /guilds.
+type GuildService struct{ c *Client }
+
+func (c *Client) Guilds() *GuildService { return &GuildService{c} }
+
+func (s *GuildService) Get(ctx context.Context, id discord.ID) (*discord.Guild, error) {
+	return Get[discord.Guild](ctx, s.c, "/guilds/"+string(id))
+}
+
+func (s *GuildService) Preview(ctx context.Context, id discord.ID) (*discord.GuildPreview, error) {
+	return Get[discord.GuildPreview](ctx, s.c, "/guilds/"+string(id)+"/preview")
+}
+
+type GuildCreate struct {
+	Name                        string     `json:"name"`
+	Icon                        string     `json:"icon,omitempty"`
+	VerificationLevel           int        `json:"verification_level,omitempty"`
+	DefaultMessageNotifications int        `json:"default_message_notifications,omitempty"`
+	ExplicitContentFilter       int        `json:"explicit_content_filter,omitempty"`
+	AFKChannelID                discord.ID `json:"afk_channel_id,omitempty"`
+	AFKTimeout                  int        `json:"afk_timeout,omitempty"`
+	SystemChannelID             discord.ID `json:"system_channel_id,omitempty"`
+	SystemChannelFlags          int        `json:"system_channel_flags,omitempty"`
+}
+
+func (s *GuildService) Create(ctx context.Context, p GuildCreate) (*discord.Guild, error) {
+	return Post[discord.Guild](ctx, s.c, "/guilds", p)
+}
+
+type GuildEdit struct {
+	Name                        *string     `json:"name,omitempty"`
+	VerificationLevel           *int        `json:"verification_level,omitempty"`
+	DefaultMessageNotifications *int        `json:"default_message_notifications,omitempty"`
+	ExplicitContentFilter       *int        `json:"explicit_content_filter,omitempty"`
+	AFKChannelID                *discord.ID `json:"afk_channel_id,omitempty"`
+	AFKTimeout                  *int        `json:"afk_timeout,omitempty"`
+	Icon                        *string     `json:"icon,omitempty"`
+	OwnerID                     *discord.ID `json:"owner_id,omitempty"`
+	Splash                      *string     `json:"splash,omitempty"`
+	Banner                      *string     `json:"banner,omitempty"`
+	SystemChannelID             *discord.ID `json:"system_channel_id,omitempty"`
+	RulesChannelID              *discord.ID `json:"rules_channel_id,omitempty"`
+	PublicUpdatesChannelID      *discord.ID `json:"public_updates_channel_id,omitempty"`
+	PreferredLocale             *string     `json:"preferred_locale,omitempty"`
+	Description                 *string     `json:"description,omitempty"`
+	PremiumProgressBarEnabled   *bool       `json:"premium_progress_bar_enabled,omitempty"`
+}
+
+func (s *GuildService) Edit(ctx context.Context, id discord.ID, p GuildEdit) (*discord.Guild, error) {
+	var out discord.Guild
+	if err := s.c.Do(ctx, http.MethodPatch, "/guilds/"+string(id), p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *GuildService) Delete(ctx context.Context, id discord.ID) error {
+	return s.c.Do(ctx, http.MethodDelete, "/guilds/"+string(id), nil, nil)
+}
+
+func (s *GuildService) Channels(ctx context.Context, guildID discord.ID) ([]discord.Channel, error) {
+	return GetSlice[discord.Channel](ctx, s.c, "/guilds/"+string(guildID)+"/channels")
+}
+
+func (s *GuildService) Bans(ctx context.Context, guildID discord.ID) ([]discord.Ban, error) {
+	return GetSlice[discord.Ban](ctx, s.c, "/guilds/"+string(guildID)+"/bans")
+}
+
+func (s *GuildService) Ban(ctx context.Context, guildID, userID discord.ID, reason string, deleteDays int) error {
+	v := url.Values{}
+	if deleteDays > 0 {
+		v.Set("delete_message_seconds", strconv.Itoa(deleteDays*86400))
+	}
+	path := "/guilds/" + string(guildID) + "/bans/" + string(userID)
+	if len(v) > 0 {
+		path += "?" + v.Encode()
+	}
+	body := map[string]string{}
+	if reason != "" {
+		body["reason"] = reason
+	}
+	var b interface{}
+	if len(body) > 0 {
+		b = body
+	}
+	return s.c.Do(ctx, http.MethodPut, path, b, nil)
+}
+
+func (s *GuildService) Unban(ctx context.Context, guildID, userID discord.ID) error {
+	return s.c.Do(ctx, http.MethodDelete, "/guilds/"+string(guildID)+"/bans/"+string(userID), nil, nil)
+}
+
+func (s *GuildService) Leave(ctx context.Context, guildID discord.ID) error {
+	return s.c.Do(ctx, http.MethodDelete, "/users/@me/guilds/"+string(guildID), nil, nil)
+}
+
+// MemberService covers guild members.
+type MemberService struct{ c *Client }
+
+func (c *Client) Members() *MemberService { return &MemberService{c} }
+
+func (s *MemberService) Get(ctx context.Context, guildID, userID discord.ID) (*discord.Member, error) {
+	return Get[discord.Member](ctx, s.c, "/guilds/"+string(guildID)+"/members/"+string(userID))
+}
+
+func (s *MemberService) Me(ctx context.Context, guildID discord.ID) (*discord.Member, error) {
+	return Get[discord.Member](ctx, s.c, "/guilds/"+string(guildID)+"/members/@me")
+}
+
+func (s *MemberService) List(ctx context.Context, guildID discord.ID, limit int, after discord.ID) ([]discord.Member, error) {
+	v := url.Values{}
+	if limit > 0 {
+		v.Set("limit", strconv.Itoa(limit))
+	}
+	if after != "" {
+		v.Set("after", string(after))
+	}
+	path := "/guilds/" + string(guildID) + "/members"
+	if len(v) > 0 {
+		path += "?" + v.Encode()
+	}
+	return GetSlice[discord.Member](ctx, s.c, path)
+}
+
+type MemberEdit struct {
+	Nick                       *string      `json:"nick,omitempty"`
+	Roles                      []discord.ID `json:"roles,omitempty"`
+	Mute                       *bool        `json:"mute,omitempty"`
+	Deaf                       *bool        `json:"deaf,omitempty"`
+	ChannelID                  *discord.ID  `json:"channel_id,omitempty"`
+	CommunicationDisabledUntil *string      `json:"communication_disabled_until,omitempty"`
+}
+
+func (s *MemberService) Edit(ctx context.Context, guildID, userID discord.ID, p MemberEdit) (*discord.Member, error) {
+	var out discord.Member
+	if err := s.c.Do(ctx, http.MethodPatch, "/guilds/"+string(guildID)+"/members/"+string(userID), p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *MemberService) Remove(ctx context.Context, guildID, userID discord.ID) error {
+	return s.c.Do(ctx, http.MethodDelete, "/guilds/"+string(guildID)+"/members/"+string(userID), nil, nil)
+}
+
+func (s *MemberService) AddRole(ctx context.Context, guildID, userID, roleID discord.ID) error {
+	return s.c.Do(ctx, http.MethodPut, "/guilds/"+string(guildID)+"/members/"+string(userID)+"/roles/"+string(roleID), nil, nil)
+}
+
+func (s *MemberService) RemoveRole(ctx context.Context, guildID, userID, roleID discord.ID) error {
+	return s.c.Do(ctx, http.MethodDelete, "/guilds/"+string(guildID)+"/members/"+string(userID)+"/roles/"+string(roleID), nil, nil)
+}
+
+// RoleService covers guild roles.
+type RoleService struct{ c *Client }
+
+func (c *Client) Roles() *RoleService { return &RoleService{c} }
+
+func (s *RoleService) List(ctx context.Context, guildID discord.ID) ([]discord.Role, error) {
+	return GetSlice[discord.Role](ctx, s.c, "/guilds/"+string(guildID)+"/roles")
+}
+
+type RoleParams struct {
+	Name        string `json:"name,omitempty"`
+	Permissions string `json:"permissions,omitempty"`
+	Color       *int   `json:"color,omitempty"`
+	Hoist       *bool  `json:"hoist,omitempty"`
+	Mentionable *bool  `json:"mentionable,omitempty"`
+}
+
+func (s *RoleService) Create(ctx context.Context, guildID discord.ID, p RoleParams) (*discord.Role, error) {
+	return Post[discord.Role](ctx, s.c, "/guilds/"+string(guildID)+"/roles", p)
+}
+
+func (s *RoleService) Edit(ctx context.Context, guildID, roleID discord.ID, p RoleParams) (*discord.Role, error) {
+	var out discord.Role
+	if err := s.c.Do(ctx, http.MethodPatch, "/guilds/"+string(guildID)+"/roles/"+string(roleID), p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *RoleService) Delete(ctx context.Context, guildID, roleID discord.ID) error {
+	return s.c.Do(ctx, http.MethodDelete, "/guilds/"+string(guildID)+"/roles/"+string(roleID), nil, nil)
+}

@@ -1,0 +1,131 @@
+package gocord
+
+import (
+	"context"
+	"strings"
+
+	"github.com/brzb0/gocord/cache"
+	"github.com/brzb0/gocord/discord"
+	"github.com/brzb0/gocord/gateway"
+	"github.com/brzb0/gocord/rest"
+)
+
+// Options configures a Client.
+type Options struct {
+	Token   string
+	Intents int
+	Shards  int // 0 = auto via /gateway/bot
+	NoCache bool
+	AppID   discord.ID
+}
+
+// Option mutates Options.
+type Option func(*Options)
+
+func WithIntents(i discord.Intent) Option {
+	return func(o *Options) { o.Intents |= int(i) }
+}
+
+func WithShards(n int) Option {
+	return func(o *Options) { o.Shards = n }
+}
+
+func WithoutCache() Option {
+	return func(o *Options) { o.NoCache = true }
+}
+
+func WithApplicationID(id discord.ID) Option {
+	return func(o *Options) { o.AppID = id }
+}
+
+// Client is the high-level gocord handle.
+type Client struct {
+	rest *rest.Client
+	gw   *gateway.Manager
+	disp *gateway.Dispatcher
+	cach *cache.MemoryCache
+	opts Options
+}
+
+// New creates a Client. Token may include or omit the "Bot " prefix.
+func New(token string, opts ...Option) (*Client, error) {
+	o := Options{Token: token}
+	for _, fn := range opts {
+		fn(&o)
+	}
+	raw := o.Token
+	if strings.HasPrefix(raw, "Bot ") {
+		raw = strings.TrimPrefix(raw, "Bot ")
+	}
+	rc := rest.New(raw, true)
+	if o.AppID != "" {
+		rc.SetApplicationID(string(o.AppID))
+	}
+	disp := gateway.NewDispatcher()
+	var ch *cache.MemoryCache
+	if !o.NoCache {
+		ch = cache.New()
+		wireCache(disp, ch)
+	}
+	gw := gateway.NewManager("Bot "+raw, rc, o.Intents, o.Shards, disp)
+	return &Client{rest: rc, gw: gw, disp: disp, cach: ch, opts: o}, nil
+}
+
+func wireCache(disp *gateway.Dispatcher, ch *cache.MemoryCache) {
+	gateway.On(disp, func(ctx context.Context, e *gateway.Ready) error {
+		ch.SetSelf(&e.User)
+		for i := range e.Guilds {
+			g := e.Guilds[i]
+			cp := g
+			ch.StoreGuild(&cp)
+		}
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.GuildCreate) error {
+		g := e.Guild
+		ch.StoreGuild(&g)
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.ChannelCreate) error {
+		c := e.Channel
+		ch.StoreChannel(&c)
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.ChannelUpdate) error {
+		c := e.Channel
+		ch.StoreChannel(&c)
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.ChannelDelete) error {
+		c := e.Channel
+		ch.RemoveChannel(c.ID)
+		return nil
+	})
+}
+
+// REST accessors.
+func (c *Client) REST() *rest.Client                     { return c.rest }
+func (c *Client) Messages() *rest.MessageService         { return c.rest.Messages() }
+func (c *Client) Channels() *rest.ChannelService         { return c.rest.Channels() }
+func (c *Client) Guilds() *rest.GuildService             { return c.rest.Guilds() }
+func (c *Client) Members() *rest.MemberService           { return c.rest.Members() }
+func (c *Client) Roles() *rest.RoleService               { return c.rest.Roles() }
+func (c *Client) Threads() *rest.ThreadService           { return c.rest.Threads() }
+func (c *Client) Invites() *rest.InviteService           { return c.rest.Invites() }
+func (c *Client) Users() *rest.UserService               { return c.rest.Users() }
+func (c *Client) Webhooks() *rest.WebhookService         { return c.rest.Webhooks() }
+func (c *Client) Interactions() *rest.InteractionService { return c.rest.Interactions() }
+func (c *Client) Emojis() *rest.EmojiService             { return c.rest.Emojis() }
+func (c *Client) Stickers() *rest.StickerService         { return c.rest.Stickers() }
+func (c *Client) AuditLog() *rest.AuditLogService        { return c.rest.AuditLog() }
+func (c *Client) AutoMod() *rest.AutoModService          { return c.rest.AutoMod() }
+func (c *Client) Events() *rest.ScheduledEventService    { return c.rest.ScheduledEvents() }
+func (c *Client) Voice() *rest.VoiceService              { return c.rest.Voice() }
+func (c *Client) Cache() *cache.MemoryCache              { return c.cach }
+func (c *Client) Dispatcher() *gateway.Dispatcher        { return c.disp }
+
+// Run connects to the Gateway and blocks until ctx ends.
+func (c *Client) Run(ctx context.Context) error { return c.gw.Run(ctx) }
+
+// Close stops gateway connections.
+func (c *Client) Close() { c.gw.Close() }
