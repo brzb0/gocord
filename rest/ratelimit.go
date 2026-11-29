@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"math"
 	"strconv"
 	"sync"
 	"time"
@@ -32,13 +33,35 @@ func (b *bucket) take() time.Duration {
 	return 0
 }
 
-func (b *bucket) update(limit, remaining int, resetAfter float64) {
+// maxBucketWait bounds how far ahead a bucket reset may be pinned.
+// A far-future Reset/Reset-After header must not stall a route for
+// hours; Discord sends seconds-scale values.
+const maxBucketWait = 300 * time.Second
+
+func validDelay(f float64) bool {
+	return !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 && f < 1e12
+}
+
+func (b *bucket) update(limit, remaining *int, resetAfter, resetEpoch float64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.limit = limit
-	b.remaining = remaining
-	if resetAfter > 0 {
-		b.resetAt = time.Now().Add(time.Duration(resetAfter * float64(time.Second)))
+	// Only overwrite fields whose headers were present; missing headers
+	// must not clobber the last known-good state with zeros.
+	if limit != nil {
+		b.limit = *limit
+	}
+	if remaining != nil {
+		b.remaining = *remaining
+	}
+	now := time.Now()
+	if validDelay(resetAfter) {
+		b.resetAt = now.Add(time.Duration(resetAfter * float64(time.Second)))
+	} else if validDelay(resetEpoch) {
+		sec, frac := math.Modf(resetEpoch)
+		b.resetAt = time.Unix(int64(sec), int64(frac*1e9))
+	}
+	if b.resetAt.After(now.Add(maxBucketWait)) {
+		b.resetAt = now.Add(maxBucketWait)
 	}
 }
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.1] - 2026-11-29
+
+### Fixed
+- Rate limiter honors X-RateLimit-Global and X-RateLimit-Scope: global on 429
+- Scope recorded on RateLimitedError; X-RateLimit-Reset epoch fallback
+- Gateway 4007/4009 reconnect with a fresh session instead of resuming
+- Removed Guilds().Delete (no such Discord endpoint)
+- Webhook Execute supports thread_id / with_components via ExecuteWith
+- 429 global signals honored from headers; scope recorded; Reset epoch fallback
+- Gateway 4007/4009 reconnect fresh; Guilds().Delete removed (no such endpoint)
+- Clamped bucket resets; headers-only updates; staleSession; conditional webhook body
+
 ## [0.1.0] - 2026-11-29
 
 ### Fixed

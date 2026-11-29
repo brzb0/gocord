@@ -183,6 +183,7 @@ func (c *Conn) runOnce(ctx context.Context) error {
 	_ = ws.SetReadDeadline(time.Now().Add(30 * time.Second))
 	_, raw, err := ws.ReadMessage()
 	if err != nil {
+		c.staleSession(err)
 		return classifyWSError(err)
 	}
 	var env Envelope
@@ -233,6 +234,7 @@ func (c *Conn) runOnce(ctx context.Context) error {
 		_ = ws.SetReadDeadline(time.Now().Add(readTimeout))
 		_, raw, err := ws.ReadMessage()
 		if err != nil {
+			c.staleSession(err)
 			return classifyWSError(err)
 		}
 		var e Envelope
@@ -277,6 +279,21 @@ func (c *Conn) runOnce(ctx context.Context) error {
 			c.heartbeatAck.Store(true)
 		}
 	}
+}
+
+// staleSession reports whether err is a close code that requires a fresh
+// session (4007 invalid seq, 4009 timed out): reconnect, but do not resume.
+func (c *Conn) staleSession(err error) bool {
+	var closeErr *websocket.CloseError
+	if errors.As(err, &closeErr) && (closeErr.Code == 4007 || closeErr.Code == 4009) {
+		c.mu.Lock()
+		c.sessionID = ""
+		c.resumeURL = ""
+		c.mu.Unlock()
+		c.seq.Store(0)
+		return true
+	}
+	return false
 }
 
 // classifyWSError turns fatal close codes into non-retryable errors.

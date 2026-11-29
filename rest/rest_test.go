@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/brzb0/gocord/discord"
 )
@@ -100,6 +101,27 @@ func TestBanBodyAndHeader(t *testing.T) {
 	}
 }
 
+func TestSharedScopeStaysPerBucket(t *testing.T) {
+	c, done := mockClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Scope", "shared")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"retry_after":0.05,"global":false}`))
+	})
+	defer done()
+	_, err := c.Users().Me(context.Background())
+	rl, ok := err.(*RateLimitedError)
+	if !ok {
+		t.Fatalf("tipo: %T (%v)", err, err)
+	}
+	if rl.Global || rl.Scope != "shared" {
+		t.Fatalf("shared no debe marcar global: %+v", rl)
+	}
+	if d := c.limiter.waitGlobal(); d > 0 {
+		t.Fatal("shared no debe armar backoff global")
+	}
+}
+
 func TestFollowupWaits(t *testing.T) {
 	var gotURI string
 	c, done := mockClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -113,6 +135,66 @@ func TestFollowupWaits(t *testing.T) {
 	}
 	if !strings.Contains(gotURI, "wait=true") {
 		t.Fatalf("followup must use ?wait=true, got %q", gotURI)
+	}
+}
+
+func TestGlobalHeader429(t *testing.T) {
+	c, done := mockClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Scope", "global")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"retry_after":0.05,"global":false}`))
+	})
+	defer done()
+	_, err := c.Users().Me(context.Background())
+	rl, ok := err.(*RateLimitedError)
+	if !ok {
+		t.Fatalf("tipo: %T (%v)", err, err)
+	}
+	if !rl.Global || rl.Scope != "global" {
+		t.Fatalf("429 global por header no detectado: %+v", rl)
+	}
+	if d := c.limiter.waitGlobal(); d <= 0 {
+		t.Fatal("global backoff no armado")
+	}
+}
+
+func TestGlobalHeaderVariant(t *testing.T) {
+	c, done := mockClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Global", "true")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"retry_after":0.05,"global":false}`))
+	})
+	defer done()
+	_, err := c.Users().Me(context.Background())
+	rl, ok := err.(*RateLimitedError)
+	if !ok {
+		t.Fatalf("tipo: %T (%v)", err, err)
+	}
+	if !rl.Global {
+		t.Fatalf("X-RateLimit-Global:true no detectado: %+v", rl)
+	}
+}
+
+func TestResetEpochFallback(t *testing.T) {
+	b := &bucket{}
+	b.update(nil, nil, 0, float64(9999999999))
+	if d := b.take(); d <= 0 || d > 300*time.Second+time.Second {
+		t.Fatalf("epoch Reset deberia imponer espera acotada, got %v", d)
+	}
+	zero := 0
+	b2 := &bucket{limit: 5, remaining: 5}
+	b2.update(nil, nil, 0, 0)
+	if b2.limit != 5 || b2.remaining != 5 {
+		t.Fatal("update sin headers no debe tocar nada")
+	}
+	b2.update(&zero, &zero, 50, float64(9999999999))
+	if b2.remaining != 0 {
+		t.Fatal("remaining deberia actualizarse")
+	}
+	if d := b2.take(); d <= 0 || d > 300*time.Second+time.Second {
+		t.Fatalf("Reset-After tiene precedencia y va acotado, got %v", d)
 	}
 }
 

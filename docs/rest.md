@@ -40,7 +40,13 @@ if errors.As(err, &rlErr) {
 Per-route buckets plus the global limit are tracked internally. The client
 sleeps until reset and retries 429s (clamped to 300s) and 502/503/504.
 IDs in paths must be numeric snowflakes (or `@me`); codes and tokens are
-URL-escaped by the library. Buckets are keyed by collapsed routes: numeric IDs become `:id`, invite codes
+URL-escaped by the library. Global limits are honored from the body flag, the `X-RateLimit-Global` header
+or `X-RateLimit-Scope: global`. The scope is recorded on `RateLimitedError`.
+When `Reset-After` is absent the absolute `X-RateLimit-Reset` epoch is used.
+Note invalid requests (401/403/429) count toward Cloudflare bans, so the
+client never retries 401/403 and bounds 429 retries.
+
+Buckets are keyed by collapsed routes: numeric IDs become `:id`, invite codes
 `:code`, webhook/interaction tokens `:token`, reaction emojis `:emoji`.
 
 ## Messages — `c.Messages()`

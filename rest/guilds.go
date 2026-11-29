@@ -34,6 +34,9 @@ type GuildCreate struct {
 	SystemChannelFlags          int        `json:"system_channel_flags,omitempty"`
 }
 
+// Create is retained for backwards compatibility but Discord no longer
+// supports guild creation through bot tokens; calls will fail.
+// Prefer templates or the developer portal instead.
 func (s *GuildService) Create(ctx context.Context, p GuildCreate) (*discord.Guild, error) {
 	return Post[discord.Guild](ctx, s.c, "/guilds", p)
 }
@@ -63,10 +66,6 @@ func (s *GuildService) Edit(ctx context.Context, id discord.ID, p GuildEdit) (*d
 		return nil, err
 	}
 	return &out, nil
-}
-
-func (s *GuildService) Delete(ctx context.Context, id discord.ID) error {
-	return s.c.Do(ctx, http.MethodDelete, "/guilds/"+string(id), nil, nil)
 }
 
 func (s *GuildService) Channels(ctx context.Context, guildID discord.ID) ([]discord.Channel, error) {

@@ -28,11 +28,43 @@ func (c *Client) base() string {
 	return "https://discord.com/api/v10/webhooks/" + url.PathEscape(c.id) + "/" + url.PathEscape(c.token)
 }
 
+// ExecuteOptions carries the optional Execute query params.
+// ThreadID is required when the webhook channel is a forum or media
+// channel (a thread is used or created instead of posting to the channel).
+type ExecuteOptions struct {
+	ThreadID       string
+	WithComponents bool
+}
+
 func (c *Client) Execute(ctx context.Context, msg discord.FollowupMessage, username, avatarURL string) (*discord.Message, error) {
-	body := map[string]interface{}{
-		"content": msg.Content,
-		"embeds":  msg.Embeds,
-		"flags":   msg.Flags,
+	return c.ExecuteWith(ctx, msg, username, avatarURL, ExecuteOptions{})
+}
+
+func isSnowflake(s string) bool {
+	if s == "" || len(s) > 24 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Client) ExecuteWith(ctx context.Context, msg discord.FollowupMessage, username, avatarURL string, opt ExecuteOptions) (*discord.Message, error) {
+	if opt.ThreadID != "" && !isSnowflake(opt.ThreadID) {
+		return nil, fmt.Errorf("webhook execute: invalid thread_id")
+	}
+	body := map[string]interface{}{}
+	if msg.Content != "" {
+		body["content"] = msg.Content
+	}
+	if msg.Embeds != nil {
+		body["embeds"] = msg.Embeds
+	}
+	if msg.Flags != 0 {
+		body["flags"] = msg.Flags
 	}
 	if username != "" {
 		body["username"] = username
@@ -50,7 +82,14 @@ func (c *Client) Execute(ctx context.Context, msg discord.FollowupMessage, usern
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base()+"?wait=true", bytes.NewReader(b))
+	q := url.Values{"wait": []string{"true"}}
+	if opt.ThreadID != "" {
+		q.Set("thread_id", opt.ThreadID)
+	}
+	if opt.WithComponents {
+		q.Set("with_components", "true")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base()+"?"+q.Encode(), bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}

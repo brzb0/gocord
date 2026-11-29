@@ -201,6 +201,12 @@ func (c *Client) DoWithHeaders(ctx context.Context, method, path string, body, o
 		req.Header.Set("Authorization", c.token)
 		req.Header.Set("User-Agent", "gocord (https://github.com/brzb0/gocord, v1)")
 		for k, v := range headers {
+			// Authentication and framing headers are owned by the
+			// client; callers cannot override them here.
+			switch strings.ToLower(k) {
+			case "authorization", "content-type", "user-agent":
+				continue
+			}
 			req.Header.Set(k, v)
 		}
 		if body != nil {
@@ -220,7 +226,16 @@ func (c *Client) DoWithHeaders(ctx context.Context, method, path string, body, o
 		_ = resp.Body.Close()
 		h := resp.Header
 		if h.Get("X-RateLimit-Bucket") != "" {
-			b.update(atoi(h.Get("X-RateLimit-Limit")), atoi(h.Get("X-RateLimit-Remaining")), atof(h.Get("X-RateLimit-Reset-After")))
+			var lp, rp *int
+			if s := h.Get("X-RateLimit-Limit"); s != "" {
+				v := atoi(s)
+				lp = &v
+			}
+			if s := h.Get("X-RateLimit-Remaining"); s != "" {
+				v := atoi(s)
+				rp = &v
+			}
+			b.update(lp, rp, atof(h.Get("X-RateLimit-Reset-After")), atof(h.Get("X-RateLimit-Reset")))
 		}
 		switch resp.StatusCode {
 		case http.StatusOK, http.StatusCreated, http.StatusNoContent:
@@ -247,13 +262,27 @@ func (c *Client) DoWithHeaders(ctx context.Context, method, path string, body, o
 			if rl.RetryAfter > 300 {
 				rl.RetryAfter = 300
 			}
-			if rl.Global {
+			// The body flag is not the only global signal: Discord also
+			// sends X-RateLimit-Global and X-RateLimit-Scope: global.
+			// Match case-insensitively: a missed true-global would fail
+			// open into per-bucket retries and risk a Cloudflare ban.
+			isGlobal := rl.Global ||
+				strings.EqualFold(strings.TrimSpace(h.Get("X-RateLimit-Global")), "true") ||
+				strings.EqualFold(strings.TrimSpace(h.Get("X-RateLimit-Scope")), "global")
+			scope := strings.TrimSpace(h.Get("X-RateLimit-Scope"))
+			switch scope {
+			case "user", "global", "shared":
+			default:
+				scope = ""
+			}
+			if isGlobal {
 				c.limiter.setGlobal(time.Duration(rl.RetryAfter * float64(time.Second)))
 			} else {
-				b.update(0, 0, rl.RetryAfter)
+				zero := 0
+				b.update(&zero, &zero, rl.RetryAfter, 0)
 			}
 			if attempt == maxRetries {
-				return &RateLimitedError{RetryAfter: rl.RetryAfter, Global: rl.Global}
+				return &RateLimitedError{RetryAfter: rl.RetryAfter, Global: isGlobal, Scope: scope}
 			}
 			continue
 		default:
