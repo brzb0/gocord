@@ -163,12 +163,14 @@ func sanitizeReason(s string) string {
 	return s
 }
 
-// msgSeg is seg plus the @original pseudo-ID used by webhook routes.
+// msgSeg allows snowflake IDs and the @original pseudo-ID used by
+// webhook routes. Anything else becomes "0" (Discord 404s it) so
+// tainted input cannot change the route or smuggle query strings.
 func msgSeg(s string) string {
-	if s == "@original" {
+	if s == "@original" || isSnowflake(s) {
 		return s
 	}
-	return seg(s)
+	return "0"
 }
 
 // redactPath replaces credential-equivalent segments (webhook and
@@ -270,7 +272,7 @@ func (c *Client) DoMultipartForm(ctx context.Context, method, path string, field
 	}
 	for _, f := range files {
 		h := make(textproto.MIMEHeader)
-		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, fileField, sanitizeFilename(f.Name)))
+		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, sanitizeFilename(fileField), sanitizeFilename(f.Name)))
 		h.Set("Content-Type", sanitizeContentType(f.ContentType))
 		fw, err := w.CreatePart(h)
 		if err != nil {

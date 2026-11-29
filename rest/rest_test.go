@@ -122,6 +122,21 @@ func TestSharedScopeStaysPerBucket(t *testing.T) {
 	}
 }
 
+func TestMsgSegStrict(t *testing.T) {
+	if got := msgSeg("123"); got != "123" {
+		t.Fatalf("snowflake %q", got)
+	}
+	if got := msgSeg("@original"); got != "@original" {
+		t.Fatalf("@original %q", got)
+	}
+	if got := msgSeg("1/../../x"); got != "0" {
+		t.Fatalf("traversal %q", got)
+	}
+	if got := msgSeg("a?x=1"); got != "0" {
+		t.Fatalf("query smuggle %q", got)
+	}
+}
+
 func TestFollowupWaits(t *testing.T) {
 	var gotURI string
 	c, done := mockClient(t, func(w http.ResponseWriter, r *http.Request) {

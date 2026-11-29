@@ -234,6 +234,7 @@ func init() {
 	RegisterEvent[ThreadCreate]("THREAD_CREATE")
 	RegisterEvent[InteractionCreate]("INTERACTION_CREATE")
 	RegisterEvent[VoiceStateUpdate]("VOICE_STATE_UPDATE")
+	RegisterEvent[VoiceServerUpdate]("VOICE_SERVER_UPDATE")
 	RegisterEvent[PresenceUpdate]("PRESENCE_UPDATE")
 	RegisterEvent[Ready]("READY")
 	RegisterEvent[GuildBanAdd]("GUILD_BAN_ADD")

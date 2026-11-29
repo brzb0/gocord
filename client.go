@@ -8,6 +8,7 @@ import (
 	"github.com/brzb0/gocord/discord"
 	"github.com/brzb0/gocord/gateway"
 	"github.com/brzb0/gocord/rest"
+	"github.com/brzb0/gocord/voice"
 )
 
 // Options configures a Client.
@@ -44,6 +45,7 @@ type Client struct {
 	gw   *gateway.Manager
 	disp *gateway.Dispatcher
 	cach *cache.MemoryCache
+	vox  *voice.Manager
 	opts Options
 }
 
@@ -70,7 +72,10 @@ func New(token string, opts ...Option) (*Client, error) {
 	// The gateway takes the raw token; the "Bot " prefix is HTTP-only
 	// and is applied inside rest.Client.
 	gw := gateway.NewManager(raw, rc, o.Intents, o.Shards, disp)
-	return &Client{rest: rc, gw: gw, disp: disp, cach: ch, opts: o}, nil
+	vox := voice.NewManager(gw.SendVoiceStateUpdate, nil, nil)
+	c := &Client{rest: rc, gw: gw, disp: disp, cach: ch, vox: vox, opts: o}
+	wireVoice(disp, ch, vox)
+	return c, nil
 }
 
 func wireCache(disp *gateway.Dispatcher, ch *cache.MemoryCache) {
@@ -171,6 +176,36 @@ func wireCache(disp *gateway.Dispatcher, ch *cache.MemoryCache) {
 		return nil
 	})
 }
+
+// wireVoice routes voice gateway events into the voice manager.
+// SetUserID runs on every READY so HandleStateUpdate can identify us
+// even with NoCache (ch may be nil).
+func wireVoice(disp *gateway.Dispatcher, ch *cache.MemoryCache, vox *voice.Manager) {
+	gateway.On(disp, func(ctx context.Context, e *gateway.Ready) error {
+		vox.SetUserID(e.User.ID)
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.VoiceServerUpdate) error {
+		var endpoint string
+		if e.Endpoint != nil {
+			endpoint = *e.Endpoint
+		}
+		// A null endpoint means voice is gone: tear the connection down.
+		vox.HandleServerUpdate(e.GuildID, endpoint, e.Token)
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.VoiceStateUpdate) error {
+		if e.GuildID == nil {
+			return nil
+		}
+		vox.HandleStateUpdate(*e.GuildID, e.UserID, e.ChannelID, e.SessionID)
+		return nil
+	})
+}
+
+// VoiceManager returns the per-guild voice manager (always non-nil).
+// Join a channel with VoiceManager().Join(guildID, channelID).
+func (c *Client) VoiceManager() *voice.Manager { return c.vox }
 
 // REST accessors.
 func (c *Client) REST() *rest.Client                     { return c.rest }

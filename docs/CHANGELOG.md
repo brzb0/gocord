@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.3.0] - 2026-11-30
+
+### Added
+- Voice: gateway (identify/resume/heartbeat/select-protocol), encrypted UDP
+  (xsalsa20_poly1305_suffix), speaking, keepalive, loopback-tested
+- Opus passthrough (zero-decode send), ffmpeg helpers (decode/encode), Ogg reader
+- Video RTP plumbing (H264/VP8 via pion/rtp, RTCP PLI keyframes)
+- Application-layer E2E (XChaCha20 group key + rotation, non-DAVE)
+- Per-guild voice manager wired to the gateway (join/leave/state tracking)
+- Voice docs, examples hooks, CI already covers the new package
+
+### Fixed
+- Voice handshake is synchronous (Dial completes Ready + session description)
+- Video RTP is encrypted and demultiplexed by SSRC/PT; FU-A reassembly capped
+- Gateway reader goroutine + cancellable reads; missed-ACK and fatal close handling
+- Manager reconnect with dialing guard, per-guild cancel, fatal drops pending
+- Ogg lacing with packet caps; ffmpeg reaps children on Close; no user argv
+- Strict msgSeg (@original/snowflake else "0"); per-route 401 breaker; file upload caps
+
+### Fixed
+- Voice handshake reads Ready/session description synchronously (Dial is real)
+- Video RTP is encrypted and demultiplexed by SSRC; H264 FU-A reassembly
+- Gateway heartbeat on its own ticker; keepalive on its own goroutine
+- Manager reconnect support with dialing guard, no auto-reconnect storms
+- Ogg lacing for continued packets; ffmpeg children reaped on Close
+- Input validation: endpoint host, discovery length, prune/ban/message caps
+
 ## [0.2.0] - 2026-11-30
 
 ### Added

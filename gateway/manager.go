@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/brzb0/gocord/discord"
 	"github.com/brzb0/gocord/rest"
 )
 
@@ -33,6 +34,32 @@ type Manager struct {
 // token must be the raw token without the "Bot " prefix.
 func NewManager(token string, rc *rest.Client, intents int, shards int, disp *Dispatcher) *Manager {
 	return &Manager{token: token, rest: rc, intents: intents, disp: disp, shards: shards, closeCh: make(chan struct{})}
+}
+
+// SendVoiceStateUpdate joins (channelID != nil) or leaves a voice channel.
+// It targets the shard that owns the guild: shard_id = (guild_id >> 22) % shards.
+func (m *Manager) SendVoiceStateUpdate(guildID discord.ID, channelID *discord.ID) error {
+	m.mu.Lock()
+	n := len(m.conns)
+	if n == 0 {
+		m.mu.Unlock()
+		return fmt.Errorf("gateway: not connected")
+	}
+	idx := 0
+	if v, err := guildID.Uint64(); err == nil && n > 0 {
+		idx = int((v >> 22) % uint64(n))
+	}
+	c := m.conns[idx]
+	m.mu.Unlock()
+	if c == nil {
+		return fmt.Errorf("gateway: shard %d not connected", idx)
+	}
+	return c.send(OpVoiceStateUpdate, map[string]interface{}{
+		"guild_id":   string(guildID),
+		"channel_id": channelID,
+		"self_mute":  false,
+		"self_deaf":  false,
+	})
 }
 
 func (m *Manager) Dispatcher() *Dispatcher { return m.disp }

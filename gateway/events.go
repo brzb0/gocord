@@ -118,6 +118,13 @@ type ChannelDelete struct{ discord.Channel }
 type ThreadCreate struct{ discord.Channel }
 type InteractionCreate struct{ discord.Interaction }
 type VoiceStateUpdate struct{ discord.VoiceState }
+
+// VoiceServerUpdate carries the voice endpoint and token.
+type VoiceServerUpdate struct {
+	Token    string     `json:"token"`
+	Endpoint *string    `json:"endpoint"`
+	GuildID  discord.ID `json:"guild_id"`
+}
 type PresenceUpdate struct{ discord.Presence }
 type GuildBanAdd struct {
 	GuildID discord.ID   `json:"guild_id"`
