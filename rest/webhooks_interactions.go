@@ -3,6 +3,7 @@ package rest
 import (
 	"context"
 	"net/http"
+	"net/url"
 
 	"github.com/brzb0/gocord/discord"
 )
@@ -66,16 +67,16 @@ func (s *InteractionService) CreateGuildCommand(ctx context.Context, appID, guil
 }
 
 func (s *InteractionService) Respond(ctx context.Context, interactionID discord.ID, token string, resp discord.InteractionResponse) error {
-	return s.c.Do(ctx, http.MethodPost, "/interactions/"+string(interactionID)+"/"+token+"/callback", resp, nil)
+	return s.c.Do(ctx, http.MethodPost, "/interactions/"+string(interactionID)+"/"+url.PathEscape(token)+"/callback", resp, nil)
 }
 
 func (s *InteractionService) Followup(ctx context.Context, appID discord.ID, token string, msg discord.FollowupMessage) (*discord.Message, error) {
-	return Post[discord.Message](ctx, s.c, "/webhooks/"+string(appID)+"/"+token, msg)
+	return Post[discord.Message](ctx, s.c, "/webhooks/"+string(appID)+"/"+url.PathEscape(token)+"?wait=true", msg)
 }
 
 func (s *InteractionService) EditOriginal(ctx context.Context, appID discord.ID, token string, msg discord.FollowupMessage) (*discord.Message, error) {
 	var out discord.Message
-	if err := s.c.Do(ctx, http.MethodPatch, "/webhooks/"+string(appID)+"/"+token+"/messages/@original", msg, &out); err != nil {
+	if err := s.c.Do(ctx, http.MethodPatch, "/webhooks/"+string(appID)+"/"+url.PathEscape(token)+"/messages/@original", msg, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

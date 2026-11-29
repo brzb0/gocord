@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/brzb0/gocord/discord"
@@ -24,7 +25,7 @@ func New(id, token string) *Client {
 }
 
 func (c *Client) base() string {
-	return "https://discord.com/api/v10/webhooks/" + c.id + "/" + c.token
+	return "https://discord.com/api/v10/webhooks/" + url.PathEscape(c.id) + "/" + url.PathEscape(c.token)
 }
 
 func (c *Client) Execute(ctx context.Context, msg discord.FollowupMessage, username, avatarURL string) (*discord.Message, error) {
@@ -45,7 +46,10 @@ func (c *Client) Execute(ctx context.Context, msg discord.FollowupMessage, usern
 	if len(msg.Components) > 0 {
 		body["components"] = msg.Components
 	}
-	b, _ := json.Marshal(body)
+	b, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base()+"?wait=true", bytes.NewReader(b))
 	if err != nil {
 		return nil, err
@@ -53,11 +57,15 @@ func (c *Client) Execute(ctx context.Context, msg discord.FollowupMessage, usern
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		// Never include the request URL: it embeds the webhook token.
+		return nil, fmt.Errorf("webhook execute: transport error")
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 300 {
+		if len(raw) > 2048 {
+			raw = raw[:2048]
+		}
 		return nil, fmt.Errorf("webhook execute: %s: %s", resp.Status, string(raw))
 	}
 	var out discord.Message

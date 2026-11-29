@@ -95,6 +95,10 @@ type GuildMemberUpdate struct {
 	Roles   []discord.ID `json:"roles"`
 	User    discord.User `json:"user"`
 	Nick    *string      `json:"nick,omitempty"`
+	Avatar  *string      `json:"avatar,omitempty"`
+	Pending bool         `json:"pending,omitempty"`
+	Mute    bool         `json:"mute,omitempty"`
+	Deaf    bool         `json:"deaf,omitempty"`
 }
 type GuildRoleCreate struct {
 	GuildID discord.ID   `json:"guild_id"`

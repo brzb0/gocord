@@ -2,90 +2,243 @@ package cache
 
 import (
 	"sync"
+	"time"
 
 	"github.com/brzb0/gocord/discord"
 )
 
 // MemoryCache is a thread-safe in-memory store fed by Gateway events.
+// Each map has its own lock so a large GUILD_CREATE does not starve
+// channel/member/role readers. Returned pointers are shared snapshots and
+// must NOT be mutated by callers. Copy-on-write updates (e.g.
+// StoreChannelLastMessage) replace the stored pointer, so previously
+// returned pointers keep their old values.
 type MemoryCache struct {
-	mu       sync.RWMutex
-	guilds   map[string]*discord.Guild
-	channels map[string]*discord.Channel
-	members  map[string]map[string]*discord.Member // guild -> user
-	users    map[string]*discord.User
-	roles    map[string]map[string]*discord.Role
-	self     *discord.User
+	guildMu     sync.RWMutex
+	guilds      map[string]*discord.Guild
+	stamps      map[string]time.Time
+	unavail     map[string]bool
+	chanGuildMu sync.RWMutex
+	chanGuild   map[string]string
+	chanMu      sync.RWMutex
+	channels    map[string]*discord.Channel
+	memberMu    sync.RWMutex
+	members     map[string]map[string]*discord.Member
+	roleMu      sync.RWMutex
+	roles       map[string]map[string]*discord.Role
+	userMu      sync.RWMutex
+	users       map[string]*discord.User
+	selfMu      sync.RWMutex
+	self        *discord.User
 }
 
 func New() *MemoryCache {
 	return &MemoryCache{
-		guilds:   map[string]*discord.Guild{},
-		channels: map[string]*discord.Channel{},
-		members:  map[string]map[string]*discord.Member{},
-		users:    map[string]*discord.User{},
-		roles:    map[string]map[string]*discord.Role{},
+		guilds:    map[string]*discord.Guild{},
+		stamps:    map[string]time.Time{},
+		unavail:   map[string]bool{},
+		chanGuild: map[string]string{},
+		channels:  map[string]*discord.Channel{},
+		members:   map[string]map[string]*discord.Member{},
+		users:     map[string]*discord.User{},
+		roles:     map[string]map[string]*discord.Role{},
 	}
 }
 
 func (c *MemoryCache) SetSelf(u *discord.User) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.selfMu.Lock()
 	c.self = u
+	c.selfMu.Unlock()
 	if u != nil {
+		c.userMu.Lock()
 		c.users[string(u.ID)] = u
+		c.userMu.Unlock()
 	}
 }
 
 func (c *MemoryCache) Self() *discord.User {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.selfMu.RLock()
+	defer c.selfMu.RUnlock()
 	return c.self
+}
+
+func (c *MemoryCache) User(id discord.ID) (*discord.User, bool) {
+	c.userMu.RLock()
+	defer c.userMu.RUnlock()
+	u, ok := c.users[string(id)]
+	return u, ok
 }
 
 func (c *MemoryCache) StoreGuild(g *discord.Guild) {
 	if g == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.guilds[string(g.ID)] = g
+	gid := string(g.ID)
+	c.guildMu.Lock()
+	c.guilds[gid] = g
+	c.stamps[gid] = time.Now()
+	delete(c.unavail, gid)
+	c.guildMu.Unlock()
+	c.chanGuildMu.Lock()
+	for i := range g.Channels {
+		c.chanGuild[string(g.Channels[i].ID)] = gid
+	}
+	c.chanGuildMu.Unlock()
 	for i := range g.Channels {
 		ch := g.Channels[i]
 		cp := ch
+		c.chanMu.Lock()
 		c.channels[string(ch.ID)] = &cp
-	}
-	if c.members[string(g.ID)] == nil {
-		c.members[string(g.ID)] = map[string]*discord.Member{}
+		c.chanMu.Unlock()
 	}
 	for i := range g.Members {
 		m := g.Members[i]
-		if m.User != nil {
-			cp := m
-			c.members[string(g.ID)][string(m.User.ID)] = &cp
-			c.users[string(m.User.ID)] = m.User
+		if m.User == nil {
+			continue
 		}
-	}
-	if c.roles[string(g.ID)] == nil {
-		c.roles[string(g.ID)] = map[string]*discord.Role{}
+		cp := m
+		uid := string(m.User.ID)
+		c.memberMu.Lock()
+		if c.members[gid] == nil {
+			c.members[gid] = map[string]*discord.Member{}
+		}
+		c.members[gid][uid] = &cp
+		c.memberMu.Unlock()
+		c.userMu.Lock()
+		c.users[uid] = m.User
+		c.userMu.Unlock()
 	}
 	for i := range g.Roles {
 		r := g.Roles[i]
 		cp := r
-		c.roles[string(g.ID)][string(r.ID)] = &cp
+		c.roleMu.Lock()
+		if c.roles[gid] == nil {
+			c.roles[gid] = map[string]*discord.Role{}
+		}
+		c.roles[gid][string(r.ID)] = &cp
+		c.roleMu.Unlock()
+	}
+}
+
+// UpdateGuild merges a GUILD_UPDATE payload, which omits members, channels,
+// threads and roles. Cached detail is preserved when the update carries none.
+func (c *MemoryCache) UpdateGuild(g *discord.Guild) {
+	if g == nil {
+		return
+	}
+	if old, ok := c.Guild(g.ID); ok {
+		if len(g.Members) == 0 {
+			g.Members = old.Members
+		}
+		if len(g.Channels) == 0 {
+			g.Channels = old.Channels
+		}
+		if len(g.Threads) == 0 {
+			g.Threads = old.Threads
+		}
+		if len(g.Roles) == 0 {
+			g.Roles = old.Roles
+		}
+	}
+	c.StoreGuild(g)
+}
+
+// SetUnavailable marks a guild as transiently unavailable (outage blip).
+// Unlike RemoveGuild it keeps all cached data.
+func (c *MemoryCache) SetUnavailable(id discord.ID, u bool) {
+	c.guildMu.Lock()
+	defer c.guildMu.Unlock()
+	if u {
+		c.unavail[string(id)] = true
+	} else {
+		delete(c.unavail, string(id))
+	}
+}
+
+// IsUnavailable reports a transient outage marker (see SetUnavailable).
+func (c *MemoryCache) IsUnavailable(id discord.ID) bool {
+	c.guildMu.RLock()
+	defer c.guildMu.RUnlock()
+	return c.unavail[string(id)]
+}
+
+// SyncGuilds evicts cached guilds absent from a READY guild list.
+// READY guilds are unavailable skeletons, so this never stores them:
+// full data arrives via GUILD_CREATE. Only guilds untouched since the
+// sync started are evicted, so a concurrent GUILD_CREATE wins the race.
+func (c *MemoryCache) SyncGuilds(gs []discord.Guild) {
+	start := time.Now()
+	keep := make(map[string]bool, len(gs))
+	for i := range gs {
+		keep[string(gs[i].ID)] = true
+	}
+	c.guildMu.RLock()
+	var drop []string
+	for id := range c.guilds {
+		if keep[id] {
+			continue
+		}
+		if ts, ok := c.stamps[id]; ok && !ts.Before(start) {
+			continue
+		}
+		drop = append(drop, id)
+	}
+	c.guildMu.RUnlock()
+	for _, id := range drop {
+		c.RemoveGuild(discord.ID(id))
 	}
 }
 
 func (c *MemoryCache) RemoveGuild(id discord.ID) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.guilds, string(id))
-	delete(c.members, string(id))
-	delete(c.roles, string(id))
+	gid := string(id)
+	c.guildMu.Lock()
+	delete(c.guilds, gid)
+	delete(c.stamps, gid)
+	delete(c.unavail, gid)
+	c.guildMu.Unlock()
+	c.chanGuildMu.Lock()
+	var dropCh []string
+	for ch, g := range c.chanGuild {
+		if g == gid {
+			dropCh = append(dropCh, ch)
+		}
+	}
+	for _, ch := range dropCh {
+		delete(c.chanGuild, ch)
+	}
+	c.chanGuildMu.Unlock()
+	c.chanMu.Lock()
+	for _, ch := range dropCh {
+		delete(c.channels, ch)
+	}
+	c.chanMu.Unlock()
+	c.memberMu.Lock()
+	victims := c.members[gid]
+	delete(c.members, gid)
+	still := map[string]bool{}
+	for _, ms := range c.members {
+		for uid := range ms {
+			still[uid] = true
+		}
+	}
+	c.memberMu.Unlock()
+	if len(victims) > 0 {
+		c.userMu.Lock()
+		for uid := range victims {
+			if !still[uid] {
+				delete(c.users, uid)
+			}
+		}
+		c.userMu.Unlock()
+	}
+	c.roleMu.Lock()
+	delete(c.roles, gid)
+	c.roleMu.Unlock()
 }
 
 func (c *MemoryCache) Guild(id discord.ID) (*discord.Guild, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.guildMu.RLock()
+	defer c.guildMu.RUnlock()
 	g, ok := c.guilds[string(id)]
 	return g, ok
 }
@@ -94,21 +247,43 @@ func (c *MemoryCache) StoreChannel(ch *discord.Channel) {
 	if ch == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if ch.GuildID != "" {
+		c.chanGuildMu.Lock()
+		c.chanGuild[string(ch.ID)] = string(ch.GuildID)
+		c.chanGuildMu.Unlock()
+	}
+	c.chanMu.Lock()
+	defer c.chanMu.Unlock()
 	c.channels[string(ch.ID)] = ch
 }
 
+// StoreChannelLastMessage updates LastMessageID from MESSAGE_CREATE.
+func (c *MemoryCache) StoreChannelLastMessage(channelID, messageID discord.ID) {
+	c.chanMu.RLock()
+	_, ok := c.channels[string(channelID)]
+	c.chanMu.RUnlock()
+	if !ok {
+		return
+	}
+	c.chanMu.Lock()
+	defer c.chanMu.Unlock()
+	if ch, ok := c.channels[string(channelID)]; ok {
+		cp := *ch
+		cp.LastMessageID = &messageID
+		c.channels[string(channelID)] = &cp
+	}
+}
+
 func (c *MemoryCache) Channel(id discord.ID) (*discord.Channel, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.chanMu.RLock()
+	defer c.chanMu.RUnlock()
 	ch, ok := c.channels[string(id)]
 	return ch, ok
 }
 
 func (c *MemoryCache) RemoveChannel(id discord.ID) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.chanMu.Lock()
+	defer c.chanMu.Unlock()
 	delete(c.channels, string(id))
 }
 
@@ -116,18 +291,27 @@ func (c *MemoryCache) StoreMember(guildID discord.ID, m *discord.Member) {
 	if m == nil || m.User == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	uid := string(m.User.ID)
+	c.memberMu.Lock()
 	if c.members[string(guildID)] == nil {
 		c.members[string(guildID)] = map[string]*discord.Member{}
 	}
-	c.members[string(guildID)][string(m.User.ID)] = m
-	c.users[string(m.User.ID)] = m.User
+	c.members[string(guildID)][uid] = m
+	c.memberMu.Unlock()
+	c.userMu.Lock()
+	c.users[uid] = m.User
+	c.userMu.Unlock()
+}
+
+func (c *MemoryCache) DeleteMember(guildID, userID discord.ID) {
+	c.memberMu.Lock()
+	defer c.memberMu.Unlock()
+	delete(c.members[string(guildID)], string(userID))
 }
 
 func (c *MemoryCache) Member(guildID, userID discord.ID) (*discord.Member, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.memberMu.RLock()
+	defer c.memberMu.RUnlock()
 	m, ok := c.members[string(guildID)][string(userID)]
 	return m, ok
 }
@@ -136,24 +320,30 @@ func (c *MemoryCache) StoreRole(guildID discord.ID, r *discord.Role) {
 	if r == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.roleMu.Lock()
+	defer c.roleMu.Unlock()
 	if c.roles[string(guildID)] == nil {
 		c.roles[string(guildID)] = map[string]*discord.Role{}
 	}
 	c.roles[string(guildID)][string(r.ID)] = r
 }
 
+func (c *MemoryCache) DeleteRole(guildID, roleID discord.ID) {
+	c.roleMu.Lock()
+	defer c.roleMu.Unlock()
+	delete(c.roles[string(guildID)], string(roleID))
+}
+
 func (c *MemoryCache) Role(guildID, roleID discord.ID) (*discord.Role, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.roleMu.RLock()
+	defer c.roleMu.RUnlock()
 	r, ok := c.roles[string(guildID)][string(roleID)]
 	return r, ok
 }
 
 func (c *MemoryCache) Guilds() []*discord.Guild {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.guildMu.RLock()
+	defer c.guildMu.RUnlock()
 	out := make([]*discord.Guild, 0, len(c.guilds))
 	for _, g := range c.guilds {
 		out = append(out, g)

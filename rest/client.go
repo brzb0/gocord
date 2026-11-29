@@ -4,18 +4,30 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
 
-const (
-	baseURL    = "https://discord.com/api/v10"
-	cdnURL     = "https://cdn.discordapp.com"
-	maxRetries = 3
-)
+const maxRetries = 3
+
+// baseURL is a var (not const) so tests can point the client at a mock.
+var baseURL = "https://discord.com/api/v10"
+
+// defaultTransport keeps idle connections alive so bursty bots
+// reuse TCP/TLS instead of redialing (default MaxIdleConnsPerHost=2).
+func defaultTransport() *http.Transport {
+	return &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 20,
+		IdleConnTimeout:     90 * time.Second,
+	}
+}
 
 // Client is a Discord REST client.
 type Client struct {
@@ -32,16 +44,22 @@ func New(token string, bot bool) *Client {
 		token = "Bot " + token
 	}
 	return &Client{
-		http:    &http.Client{Timeout: 30 * time.Second},
+		http:    &http.Client{Timeout: 30 * time.Second, Transport: defaultTransport()},
 		token:   token,
 		limiter: newLimiter(),
 	}
 }
 
 // NewWithHTTP allows a custom http.Client (proxy, timeout, etc).
+// The client must use verified TLS; a zero Timeout is replaced with 30s.
 func NewWithHTTP(token string, bot bool, hc *http.Client) *Client {
 	c := New(token, bot)
 	if hc != nil {
+		if hc.Timeout == 0 {
+			clone := *hc
+			clone.Timeout = 30 * time.Second
+			hc = &clone
+		}
 		c.http = hc
 	}
 	return c
@@ -50,28 +68,111 @@ func NewWithHTTP(token string, bot bool, hc *http.Client) *Client {
 func (c *Client) SetApplicationID(id string) { c.appID = id }
 func (c *Client) ApplicationID() string      { return c.appID }
 
+func isSnowflake(s string) bool {
+	if len(s) < 1 || len(s) > 24 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func bucketKey(method, path string) string {
-	// Collapse major parameters: channel/guild/webhook ids become :id so
-	// unrelated resources do not share buckets.
-	segs := strings.Split(path, "?")[0]
-	parts := strings.Split(segs, "/")
-	prev := ""
-	for i, p := range parts {
-		if p == "" {
+	// Collapse IDs, invite codes, webhook/interaction tokens and reaction
+	// emojis so high-cardinality routes share one bucket instead of one
+	// per ID. Single-pass scan, no Split/Join allocations.
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		path = path[:i]
+	}
+	var b strings.Builder
+	b.Grow(len(path) + len(method) + 1)
+	b.WriteString(method)
+	prev, pprev := "", ""
+	rest := path
+	for len(rest) > 0 {
+		if rest[0] == '/' {
+			rest = rest[1:]
 			continue
 		}
-		if prev == "channels" || prev == "guilds" || prev == "webhooks" {
-			parts[i] = ":id"
-		} else if prev == "members" && p != "search" && p != "me" {
-			parts[i] = ":id"
+		seg := rest
+		if i := strings.IndexByte(rest, '/'); i >= 0 {
+			seg, rest = rest[:i], rest[i+1:]
+		} else {
+			rest = ""
 		}
-		prev = p
+		b.WriteByte('/')
+		switch {
+		case isSnowflake(seg):
+			b.WriteString(":id")
+			seg = ":id"
+		case prev == "invites":
+			b.WriteString(":code")
+			seg = ":code"
+		case prev == ":id" && (pprev == "webhooks" || pprev == "interactions"):
+			b.WriteString(":token")
+			seg = ":token"
+		case prev == "reactions":
+			b.WriteString(":emoji")
+			seg = ":emoji"
+		case prev == "members" && seg != "search" && seg != "@me" && seg != "me":
+			b.WriteString(":id")
+			seg = ":id"
+		default:
+			b.WriteString(seg)
+		}
+		pprev, prev = prev, seg
 	}
-	return method + " " + strings.Join(parts, "/")
+	return b.String()
+}
+
+// sanitizeURLError strips credential-equivalent URL segments from
+// transport errors (*url.Error embeds the full request URL, which for
+// webhook/interaction routes contains the secret token).
+func sanitizeURLError(err error) error {
+	var uerr *url.Error
+	if !errors.As(err, &uerr) {
+		return err
+	}
+	sanitized := *uerr
+	sanitized.URL = redactPath(uerr.URL)
+	return &sanitized
+}
+
+// sanitizeReason strips CR/LF (rejected opaquely by the transport)
+// and enforces Discord’s 512-char audit-log reason limit.
+func sanitizeReason(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	if len(s) > 512 {
+		s = s[:512]
+	}
+	return s
+}
+
+// redactPath replaces credential-equivalent segments (webhook and
+// interaction tokens) so they never leak into error messages or logs.
+func redactPath(path string) string {
+	segs := strings.Split(path, "/")
+	for i := 0; i < len(segs); i++ {
+		if (segs[i] == "webhooks" || segs[i] == "interactions") && i+2 < len(segs) {
+			segs[i+2] = "REDACTED"
+		}
+	}
+	return strings.Join(segs, "/")
 }
 
 // Do performs a JSON request and decodes into out (if non-nil).
 func (c *Client) Do(ctx context.Context, method, path string, body, out interface{}) error {
+	return c.DoWithHeaders(ctx, method, path, body, out, nil)
+}
+
+// DoWithHeaders is Do with extra headers (e.g. X-Audit-Log-Reason).
+// Callers must not override Authorization/Content-Type/User-Agent here;
+// authentication is owned by the Client.
+func (c *Client) DoWithHeaders(ctx context.Context, method, path string, body, out interface{}, headers map[string]string) error {
 	var bodyBytes []byte
 	var err error
 	if body != nil {
@@ -99,14 +200,23 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out interfac
 		}
 		req.Header.Set("Authorization", c.token)
 		req.Header.Set("User-Agent", "gocord (https://github.com/brzb0/gocord, v1)")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
 		resp, err := c.http.Do(req)
 		if err != nil {
-			return err
+			return sanitizeURLError(err)
 		}
 		respBody, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		if err != nil {
+			_ = resp.Body.Close()
+			return fmt.Errorf("read %s %s: %w", method, redactPath(path), err)
+		}
+		// Drain small remainders so the connection can be reused.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		_ = resp.Body.Close()
 		h := resp.Header
 		if h.Get("X-RateLimit-Bucket") != "" {
@@ -116,7 +226,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out interfac
 		case http.StatusOK, http.StatusCreated, http.StatusNoContent:
 			if out != nil && len(respBody) > 0 && resp.StatusCode != http.StatusNoContent {
 				if err := json.Unmarshal(respBody, out); err != nil {
-					return fmt.Errorf("decode %s %s: %w", method, path, err)
+					return fmt.Errorf("decode %s %s: %w", method, redactPath(path), err)
 				}
 			}
 			return nil
@@ -132,6 +242,11 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out interfac
 			if rl.RetryAfter <= 0 {
 				rl.RetryAfter = 1
 			}
+			// Clamp: a corrupt/huge Retry-After must not overflow the
+			// sleep conversion (fail-closed instead of hot-looping).
+			if rl.RetryAfter > 300 {
+				rl.RetryAfter = 300
+			}
 			if rl.Global {
 				c.limiter.setGlobal(time.Duration(rl.RetryAfter * float64(time.Second)))
 			} else {
@@ -144,7 +259,9 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out interfac
 		default:
 			if resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504 {
 				if attempt < maxRetries {
-					_ = sleepCtx(ctx, time.Duration(attempt+1)*300*time.Millisecond)
+					if err := sleepCtx(ctx, time.Duration(attempt+1)*300*time.Millisecond); err != nil {
+						return err
+					}
 					continue
 				}
 			}

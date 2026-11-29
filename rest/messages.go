@@ -84,6 +84,9 @@ func (s *MessageService) History(ctx context.Context, channelID discord.ID, q Hi
 	if limit <= 0 {
 		limit = 50
 	}
+	if limit > 100 {
+		limit = 100
+	}
 	v.Set("limit", strconv.Itoa(limit))
 	path := "/channels/" + string(channelID) + "/messages?" + v.Encode()
 	return GetSlice[discord.Message](ctx, s.c, path)

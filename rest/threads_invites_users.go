@@ -58,7 +58,7 @@ func (s *InviteService) Create(ctx context.Context, channelID discord.ID, p Invi
 }
 
 func (s *InviteService) Get(ctx context.Context, code string, withCounts bool) (*discord.Invite, error) {
-	path := "/invites/" + code
+	path := "/invites/" + url.PathEscape(code)
 	if withCounts {
 		path += "?with_counts=true"
 	}
@@ -66,7 +66,7 @@ func (s *InviteService) Get(ctx context.Context, code string, withCounts bool) (
 }
 
 func (s *InviteService) Delete(ctx context.Context, code string) error {
-	return s.c.Do(ctx, http.MethodDelete, "/invites/"+code, nil, nil)
+	return s.c.Do(ctx, http.MethodDelete, "/invites/"+url.PathEscape(code), nil, nil)
 }
 
 // UserService covers users.

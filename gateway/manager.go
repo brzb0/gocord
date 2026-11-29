@@ -9,44 +9,67 @@ import (
 	"github.com/brzb0/gocord/rest"
 )
 
+// maxShards guards against corrupt /gateway/bot responses or mocks
+// claiming absurd shard counts (slice + goroutine exhaustion).
+const maxShards = 1024
+
 // Manager runs one Conn per shard with automatic sharding.
 type Manager struct {
 	rest    *rest.Client
-	token   string
+	token   string // raw token, never the "Bot "-prefixed form
 	intents int
 	disp    *Dispatcher
-	url     string
-	shards  int
-	conns   []*Conn
+
+	mu     sync.Mutex
+	url    string
+	shards int
+	conns  []*Conn
+
+	closeOnce sync.Once
+	closeCh   chan struct{}
 }
 
 // NewManager creates a shard manager. Pass shards=0 for auto (gateway/bot).
+// token must be the raw token without the "Bot " prefix.
 func NewManager(token string, rc *rest.Client, intents int, shards int, disp *Dispatcher) *Manager {
-	return &Manager{token: token, rest: rc, intents: intents, disp: disp, shards: shards}
+	return &Manager{token: token, rest: rc, intents: intents, disp: disp, shards: shards, closeCh: make(chan struct{})}
 }
 
 func (m *Manager) Dispatcher() *Dispatcher { return m.disp }
 
-// Run blocks until ctx is done.
+// Run blocks until ctx ends.
 func (m *Manager) Run(ctx context.Context) error {
-	url := "wss://gateway.discord.gg"
+	url := defaultGatewayURL
 	n := m.shards
+	concurrency := 1
 	if m.rest != nil {
 		if info, err := m.rest.Applications().GatewayBot(ctx); err == nil {
-			url = info.URL
+			if validGatewayURL(info.URL) {
+				url = info.URL
+			}
 			if n <= 0 {
 				n = info.Shards
+			}
+			if info.SessionStartLimit.MaxConcurrency > 0 {
+				concurrency = info.SessionStartLimit.MaxConcurrency
 			}
 		}
 	}
 	if n <= 0 {
 		n = 1
 	}
-	if url == "" {
-		url = "wss://gateway.discord.gg"
+	if n > maxShards {
+		return fmt.Errorf("gateway: absurd shard count %d (max %d)", n, maxShards)
 	}
+	if url == "" || !validGatewayURL(url) {
+		url = defaultGatewayURL
+	}
+	m.mu.Lock()
 	m.url = url
 	m.conns = make([]*Conn, n)
+	m.mu.Unlock()
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var wg sync.WaitGroup
 	errs := make(chan error, n)
 	for i := 0; i < n; i++ {
@@ -55,16 +78,28 @@ func (m *Manager) Run(ctx context.Context) error {
 			shard = &[2]int{i, n}
 		}
 		c := NewConn(m.token, url, m.intents, shard, m.disp)
+		m.mu.Lock()
 		m.conns[i] = c
+		m.mu.Unlock()
 		wg.Add(1)
 		go func(idx int, cc *Conn) {
 			defer wg.Done()
-			// Stagger identifies to respect max_concurrency (5s per bucket).
-			if idx > 0 {
-				time.Sleep(time.Duration(idx*5500) * time.Millisecond)
+			// Respect session_start_limit: one identify per slot per 5s.
+			if delay := time.Duration(idx/concurrency) * 5 * time.Second; delay > 0 {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-m.closeCh:
+					return
+				case <-time.After(delay):
+				}
 			}
-			if err := cc.Run(ctx); err != nil && ctx.Err() == nil {
-				errs <- fmt.Errorf("shard %d: %w", idx, err)
+			if err := cc.Run(runCtx); err != nil && runCtx.Err() == nil {
+				select {
+				case errs <- err:
+				default:
+				}
+				cancel()
 			}
 		}(i, c)
 	}
@@ -78,6 +113,9 @@ func (m *Manager) Run(ctx context.Context) error {
 }
 
 func (m *Manager) Close() {
+	m.closeOnce.Do(func() { close(m.closeCh) })
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for _, c := range m.conns {
 		if c != nil {
 			c.Close()

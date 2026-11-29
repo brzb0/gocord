@@ -8,7 +8,7 @@
 //
 // Basic usage:
 //
-//	c, _ := gocord.New("Bot TOKEN", gocord.WithIntents(gateway.IntentGuilds|gateway.IntentGuildMessages))
+//	c, _ := gocord.New("Bot TOKEN", gocord.WithIntents(discord.IntentGuilds|discord.IntentGuildMessages))
 //	gocord.On[gateway.MessageCreate](c, func(ctx context.Context, m *gateway.MessageCreate) error {
 //		return c.Messages().Send(ctx, m.ChannelID, rest.SendParams{Content: "hola"})
 //	})

@@ -78,23 +78,21 @@ func (s *GuildService) Bans(ctx context.Context, guildID discord.ID) ([]discord.
 }
 
 func (s *GuildService) Ban(ctx context.Context, guildID, userID discord.ID, reason string, deleteDays int) error {
-	v := url.Values{}
+	if deleteDays < 0 {
+		deleteDays = 0
+	}
+	if deleteDays > 7 {
+		deleteDays = 7
+	}
+	var body interface{}
 	if deleteDays > 0 {
-		v.Set("delete_message_seconds", strconv.Itoa(deleteDays*86400))
+		body = map[string]int{"delete_message_seconds": deleteDays * 86400}
 	}
-	path := "/guilds/" + string(guildID) + "/bans/" + string(userID)
-	if len(v) > 0 {
-		path += "?" + v.Encode()
-	}
-	body := map[string]string{}
+	var headers map[string]string
 	if reason != "" {
-		body["reason"] = reason
+		headers = map[string]string{"X-Audit-Log-Reason": sanitizeReason(reason)}
 	}
-	var b interface{}
-	if len(body) > 0 {
-		b = body
-	}
-	return s.c.Do(ctx, http.MethodPut, path, b, nil)
+	return s.c.DoWithHeaders(ctx, http.MethodPut, "/guilds/"+string(guildID)+"/bans/"+string(userID), body, nil, headers)
 }
 
 func (s *GuildService) Unban(ctx context.Context, guildID, userID discord.ID) error {
@@ -119,10 +117,14 @@ func (s *MemberService) Me(ctx context.Context, guildID discord.ID) (*discord.Me
 }
 
 func (s *MemberService) List(ctx context.Context, guildID discord.ID, limit int, after discord.ID) ([]discord.Member, error) {
-	v := url.Values{}
-	if limit > 0 {
-		v.Set("limit", strconv.Itoa(limit))
+	if limit <= 0 {
+		limit = 100
 	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	v := url.Values{}
+	v.Set("limit", strconv.Itoa(limit))
 	if after != "" {
 		v.Set("after", string(after))
 	}

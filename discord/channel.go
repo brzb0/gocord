@@ -35,6 +35,7 @@ type Channel struct {
 	AppliedTags                []ID             `json:"applied_tags,omitempty"`
 	DefaultReactionEmoji       *DefaultReaction `json:"default_reaction_emoji,omitempty"`
 	DefaultSortOrder           *int             `json:"default_sort_order,omitempty"`
+	PermissionOverwrites       []Overwrite      `json:"permission_overwrites,omitempty"`
 }
 
 func (c *Channel) IsThread() bool {

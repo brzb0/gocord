@@ -67,18 +67,16 @@ func New(token string, opts ...Option) (*Client, error) {
 		ch = cache.New()
 		wireCache(disp, ch)
 	}
-	gw := gateway.NewManager("Bot "+raw, rc, o.Intents, o.Shards, disp)
+	// The gateway takes the raw token; the "Bot " prefix is HTTP-only
+	// and is applied inside rest.Client.
+	gw := gateway.NewManager(raw, rc, o.Intents, o.Shards, disp)
 	return &Client{rest: rc, gw: gw, disp: disp, cach: ch, opts: o}, nil
 }
 
 func wireCache(disp *gateway.Dispatcher, ch *cache.MemoryCache) {
 	gateway.On(disp, func(ctx context.Context, e *gateway.Ready) error {
 		ch.SetSelf(&e.User)
-		for i := range e.Guilds {
-			g := e.Guilds[i]
-			cp := g
-			ch.StoreGuild(&cp)
-		}
+		ch.SyncGuilds(e.Guilds)
 		return nil
 	})
 	gateway.On(disp, func(ctx context.Context, e *gateway.GuildCreate) error {
@@ -99,6 +97,67 @@ func wireCache(disp *gateway.Dispatcher, ch *cache.MemoryCache) {
 	gateway.On(disp, func(ctx context.Context, e *gateway.ChannelDelete) error {
 		c := e.Channel
 		ch.RemoveChannel(c.ID)
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.GuildUpdate) error {
+		g := e.Guild
+		ch.UpdateGuild(&g)
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.GuildDelete) error {
+		if e.Unavailable {
+			ch.SetUnavailable(e.ID, true)
+			return nil
+		}
+		ch.RemoveGuild(e.ID)
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.ThreadCreate) error {
+		c := e.Channel
+		ch.StoreChannel(&c)
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.GuildMemberAdd) error {
+		m := e.Member
+		ch.StoreMember(e.GuildID, &m)
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.GuildMemberRemove) error {
+		ch.DeleteMember(e.GuildID, e.User.ID)
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.GuildMemberUpdate) error {
+		if m, ok := ch.Member(e.GuildID, e.User.ID); ok {
+			cp := *m
+			cp.Roles = e.Roles
+			cp.Nick = e.Nick
+			if e.Avatar != nil {
+				cp.Avatar = e.Avatar
+			}
+			ch.StoreMember(e.GuildID, &cp)
+			return nil
+		}
+		// Member not cached: store a partial record instead of dropping.
+		u := e.User
+		ch.StoreMember(e.GuildID, &discord.Member{User: &u, Roles: e.Roles, Nick: e.Nick})
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.GuildRoleCreate) error {
+		r := e.Role
+		ch.StoreRole(e.GuildID, &r)
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.GuildRoleUpdate) error {
+		r := e.Role
+		ch.StoreRole(e.GuildID, &r)
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.GuildRoleDelete) error {
+		ch.DeleteRole(e.GuildID, e.RoleID)
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.MessageCreate) error {
+		ch.StoreChannelLastMessage(e.ChannelID, e.ID)
 		return nil
 	})
 }

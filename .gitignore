@@ -1,12 +1,16 @@
-# Binarios generados al compilar los ejemplos
+# Example build output on Windows
 *.exe
+# Compiled go test binaries
 *.test
 
-# Cobertura de tests
+# Coverage reports, regenerated via go test -coverprofile
 coverage.out
 coverage.html
 
-# Secrets locales (DISCORD_TOKEN)
+# Local secrets (DISCORD_TOKEN), never commit tokens
 .env
 .env.*
 !.env.example
+
+# Local agent instructions, not part of the library
+AGENTS.md

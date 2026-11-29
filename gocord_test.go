@@ -2,15 +2,11 @@ package gocord
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/brzb0/gocord/builders"
 	"github.com/brzb0/gocord/discord"
 	"github.com/brzb0/gocord/gateway"
-	"github.com/brzb0/gocord/rest"
 )
 
 func TestSnowflakeTime(t *testing.T) {
@@ -21,48 +17,45 @@ func TestSnowflakeTime(t *testing.T) {
 	}
 }
 
-func TestRestSendMessage(t *testing.T) {
-	var gotPath string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"id": "1", "channel_id": "2", "content": "hi"})
-	}))
-	defer srv.Close()
-	// Usa cliente apuntando al mock via Do personalizado: probamos serializacion del builder.
+func TestMessageBuilder(t *testing.T) {
 	p := builders.NewMessage().Content("hi").Ephemeral().Build()
 	if p.Content != "hi" || p.Flags != 64 {
 		t.Fatalf("builder flags: %+v", p)
 	}
-	if gotPath != "" {
-		t.Fatalf("unexpected")
+	e := builders.NewEmbed().Title("t").Description("d").Build()
+	if e.Title != "t" || e.Description != "d" {
+		t.Fatalf("embed: %+v", e)
 	}
-	_ = srv
 }
 
-func TestDispatcher(t *testing.T) {
-	d := gateway.NewDispatcher()
-	called := false
-	gateway.On(d, func(ctx context.Context, e *gateway.MessageCreate) error {
-		called = true
-		if e.Content != "hola" {
-			t.Fatalf("content %q", e.Content)
-		}
-		return nil
-	})
-	// Simula dispatch interno via evento READY-less: usa OnFunc path con JSON real.
-	raw := json.RawMessage(`{"id":"1","channel_id":"2","author":{"id":"3","username":"u"},"content":"hola","timestamp":"2024-01-01T00:00:00Z","pinned":false,"type":0}`)
-	// Llamada directa al handler registrado comprobando unmarshalling.
-	var m gateway.MessageCreate
-	if err := json.Unmarshal(raw, &m); err != nil {
+func TestOnRegistersKnownEvents(t *testing.T) {
+	c, err := New("TOKEN")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Content != "hola" {
-		t.Fatal("unmarshal")
-	}
-	_ = called
-	_ = rest.SendParams{}
+	nop := func(ctx context.Context, e *gateway.MessageCreate) error { return nil }
+	// These must not panic, including types that were missing registration.
+	On[gateway.MessageCreate](c, nop)
+	On[gateway.GuildMemberUpdate](c, func(ctx context.Context, e *gateway.GuildMemberUpdate) error { return nil })
+	On[gateway.GuildRoleCreate](c, func(ctx context.Context, e *gateway.GuildRoleCreate) error { return nil })
+	On[gateway.GuildRoleUpdate](c, func(ctx context.Context, e *gateway.GuildRoleUpdate) error { return nil })
+	On[gateway.GuildRoleDelete](c, func(ctx context.Context, e *gateway.GuildRoleDelete) error { return nil })
+	On[gateway.AutoModRuleCreate](c, func(ctx context.Context, e *gateway.AutoModRuleCreate) error { return nil })
+	On[gateway.ScheduledEventCreate](c, func(ctx context.Context, e *gateway.ScheduledEventCreate) error { return nil })
 }
+
+func TestOnPanicsForUnknownEvents(t *testing.T) {
+	c, _ := New("TOKEN")
+	type nope struct{ X int }
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected panic for unregistered event type")
+		}
+	}()
+	On[nope](c, func(ctx context.Context, e *nope) error { return nil })
+}
+
+// Real dispatch behavior is covered by gateway/dispatcher_test.go.
 
 func TestNewClient(t *testing.T) {
 	c, err := New("TOKEN", WithIntents(discord.IntentGuilds))

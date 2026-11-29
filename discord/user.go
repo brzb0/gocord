@@ -32,6 +32,12 @@ func (u *User) AvatarURL(size ...int) string {
 	if len(size) > 0 && size[0] > 0 {
 		s = size[0]
 	}
+	if s < 16 {
+		s = 16
+	}
+	if s > 4096 {
+		s = 4096
+	}
 	if u.Avatar == nil || *u.Avatar == "" {
 		return defaultAvatarURL(u, s)
 	}
