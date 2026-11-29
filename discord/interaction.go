@@ -117,4 +117,5 @@ type FollowupMessage struct {
 	AllowedMentions *AllowedMentions `json:"allowed_mentions,omitempty"`
 	Components      []Component      `json:"components,omitempty"`
 	Flags           int              `json:"flags,omitempty"`
+	Poll            *PollCreate      `json:"poll,omitempty"`
 }

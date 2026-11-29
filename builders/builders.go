@@ -99,3 +99,53 @@ func IntOption(name, desc string, required bool) discord.ApplicationCommandOptio
 func UserOption(name, desc string, required bool) discord.ApplicationCommandOption {
 	return discord.ApplicationCommandOption{Type: discord.OptionUser, Name: name, Description: desc, Required: required}
 }
+
+// Poll is a fluent poll builder. Duration is in hours (1..768).
+type Poll struct{ p discord.PollCreate }
+
+func NewPoll(question string) *Poll {
+	return &Poll{p: discord.PollCreate{Question: question, LayoutType: 1}}
+}
+
+func (b *Poll) Answer(text string) *Poll {
+	b.p.Answers = append(b.p.Answers, discord.PollAnswerIn{Text: text})
+	return b
+}
+
+func (b *Poll) AnswerWithEmoji(text, emoji string) *Poll {
+	b.p.Answers = append(b.p.Answers, discord.PollAnswerIn{Text: text, EmojiName: emoji})
+	return b
+}
+func (b *Poll) DurationHours(h int) *Poll     { b.p.DurationHours = h; return b }
+func (b *Poll) Multiselect() *Poll            { b.p.AllowMultiselect = true; return b }
+func (b *Poll) Build() discord.PollCreate     { return b.p }
+func (b *Poll) BuildPtr() *discord.PollCreate { p := b.p; return &p }
+
+// ComponentsV2Flag marks a message as using the components-V2 system.
+// Once sent with this flag, content/embeds stop working for that message.
+const ComponentsV2Flag = 1 << 15
+
+// TextDisplay renders markdown text (components V2).
+func TextDisplay(content string) discord.Component {
+	return discord.Component{Type: discord.ComponentTextDisplay, Content: content}
+}
+
+// Separator adds vertical padding (components V2).
+func Separator(divider bool, spacing int) discord.Component {
+	return discord.Component{Type: discord.ComponentSeparator, Divider: &divider, Spacing: &spacing}
+}
+
+// Section displays text alongside one accessory component (V2).
+func Section(accessory discord.Component, texts ...string) discord.Component {
+	comps := make([]discord.Component, 0, len(texts))
+	for _, t := range texts {
+		comps = append(comps, TextDisplay(t))
+	}
+	acc := accessory
+	return discord.Component{Type: discord.ComponentSection, Components: comps, Accessory: &acc}
+}
+
+// Container groups components with an optional accent color (V2).
+func Container(accentColor *int, components ...discord.Component) discord.Component {
+	return discord.Component{Type: discord.ComponentContainer, AccentColor: accentColor, Components: components}
+}

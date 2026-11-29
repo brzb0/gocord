@@ -73,9 +73,18 @@ _ = c.Messages().React(ctx, channelID, msgID, "👍")
 msg, _ = c.Messages().Crosspost(ctx, channelID, msgID) // announcement channels
 ```
 
-`SendParams` also supports `TTS`, `AllowedMentions`, `Components` and
-`MessageReference`. `EditParams` uses pointer fields so empty and absent
-stay distinct.
+`SendParams` also supports `TTS`, `AllowedMentions`, `Components`,
+`Poll` and `Files`. Files are sent as multipart (`payload_json` +
+`files[n]`, with `attachments` auto-filled from file names):
+
+```go
+msg, _ := c.Messages().Send(ctx, channelID, rest.SendParams{
+	Content: "log",
+	Files:   []rest.File{{Name: "log.txt", ContentType: "text/plain", Data: data}},
+})
+```
+
+`EditParams` uses pointer fields so empty and absent stay distinct.
 
 ## Channels — `c.Channels()`
 
@@ -133,6 +142,18 @@ u, _ := c.Users().Get(ctx, userID)
 guilds, _ := c.Users().Guilds(ctx, 100)
 conns, _ := c.Users().Connections(ctx) // linked accounts, needs oauth2 scope
 ```
+
+## Monetization — `c.SKUs()` / `c.Entitlements()`
+
+```go
+skus, _ := c.SKUs().List(ctx, appID)
+ents, _ := c.Entitlements().List(ctx, appID, rest.EntitlementQuery{UserID: userID})
+t, _ := c.Entitlements().CreateTest(ctx, appID, skuID, userID, 2) // 1=guild, 2=user
+_ = c.Entitlements().Consume(ctx, appID, t.ID)
+_ = c.Entitlements().DeleteTest(ctx, appID, t.ID)
+```
+
+Events `ENTITLEMENT_CREATE/UPDATE/DELETE` arrive on the Gateway.
 
 ## Interactions — `c.Interactions()`
 

@@ -113,6 +113,7 @@ type Message struct {
 	Thread            *Channel              `json:"thread,omitempty"`
 	Components        []Component           `json:"components,omitempty"`
 	StickerItems      []StickerItem         `json:"sticker_items,omitempty"`
+	Poll              *Poll                 `json:"poll,omitempty"`
 	Position          *int                  `json:"position,omitempty"`
 	RoleSubscription  *RoleSubscriptionData `json:"role_subscription_data,omitempty"`
 }
@@ -226,25 +227,58 @@ type AllowedMentions struct {
 	RepliedUser bool                 `json:"replied_user,omitempty"`
 }
 
-// Component is a message or modal component.
+// Component is a message, modal or components-V2 element.
 // Style holds ButtonStyle for buttons and TextInputStyle for text inputs.
+// V2 content/layout components use Content, Accessory, Media, Items,
+// Divider, Spacing and AccentColor; send them with the IS_COMPONENTS_V2
+// message flag (1 << 15).
 type Component struct {
-	Type        ComponentType  `json:"type"`
-	CustomID    string         `json:"custom_id,omitempty"`
-	Disabled    bool           `json:"disabled,omitempty"`
-	Style       int            `json:"style,omitempty"`
-	Label       string         `json:"label,omitempty"`
-	Emoji       *Emoji         `json:"emoji,omitempty"`
-	URL         string         `json:"url,omitempty"`
-	Options     []SelectOption `json:"options,omitempty"`
-	Placeholder string         `json:"placeholder,omitempty"`
-	MinValues   *int           `json:"min_values,omitempty"`
-	MaxValues   *int           `json:"max_values,omitempty"`
-	Components  []Component    `json:"components,omitempty"`
-	MinLength   *int           `json:"min_length,omitempty"`
-	MaxLength   *int           `json:"max_length,omitempty"`
-	Required    *bool          `json:"required,omitempty"`
-	Value       string         `json:"value,omitempty"`
+	Type          ComponentType      `json:"type"`
+	CustomID      string             `json:"custom_id,omitempty"`
+	Disabled      bool               `json:"disabled,omitempty"`
+	Style         int                `json:"style,omitempty"`
+	Label         string             `json:"label,omitempty"`
+	Emoji         *Emoji             `json:"emoji,omitempty"`
+	URL           string             `json:"url,omitempty"`
+	Options       []SelectOption     `json:"options,omitempty"`
+	Placeholder   string             `json:"placeholder,omitempty"`
+	MinValues     *int               `json:"min_values,omitempty"`
+	MaxValues     *int               `json:"max_values,omitempty"`
+	Components    []Component        `json:"components,omitempty"`
+	MinLength     *int               `json:"min_length,omitempty"`
+	MaxLength     *int               `json:"max_length,omitempty"`
+	Required      *bool              `json:"required,omitempty"`
+	Value         string             `json:"value,omitempty"`
+	Content       string             `json:"content,omitempty"`
+	Accessory     *Component         `json:"accessory,omitempty"`
+	Media         *ComponentMedia    `json:"media,omitempty"`
+	File          *ComponentMedia    `json:"file,omitempty"`
+	Items         []ComponentMedia   `json:"items,omitempty"`
+	Divider       *bool              `json:"divider,omitempty"`
+	Spacing       *int               `json:"spacing,omitempty"`
+	AccentColor   *int               `json:"accent_color,omitempty"`
+	Description   string             `json:"description,omitempty"`
+	Spoiler       bool               `json:"spoiler,omitempty"`
+	SKUID         ID                 `json:"sku_id,omitempty"`
+	ChannelTypes  []ChannelType      `json:"channel_types,omitempty"`
+	DefaultValues []ComponentDefault `json:"default_values,omitempty"`
+}
+
+// ComponentMedia is the media/file payload of Thumbnail, MediaGallery
+// and File components.
+type ComponentMedia struct {
+	URL         string `json:"url"`
+	Description string `json:"description,omitempty"`
+	Spoiler     bool   `json:"spoiler,omitempty"`
+	Width       int    `json:"width,omitempty"`
+	Height      int    `json:"height,omitempty"`
+	ContentType string `json:"content_type,omitempty"`
+}
+
+// ComponentDefault is a pre-selected default value for select menus.
+type ComponentDefault struct {
+	ID   ID     `json:"id"`
+	Type string `json:"type"`
 }
 
 // SelectOption is an option in a string select menu.

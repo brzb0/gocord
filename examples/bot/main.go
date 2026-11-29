@@ -37,6 +37,21 @@ func main() {
 			_, err := c.Messages().Send(ctx, m.ChannelID, builders.NewMessage().Content("demo").AddEmbed(e).Build())
 			return err
 		}
+		if m.Content == "!poll" {
+			_, err := c.Messages().Send(ctx, m.ChannelID, builders.NewMessage().
+				AddComponentRow(builders.Button(discord.ButtonPrimary, "votar", "vote-btn")).
+				Build())
+			return err
+		}
+		if m.Content == "!v2" {
+			_, err := c.Messages().Send(ctx, m.ChannelID, rest.SendParams{
+				Flags: builders.ComponentsV2Flag,
+				Components: []discord.Component{
+					builders.Container(nil, builders.TextDisplay("# Hola desde V2"), builders.Separator(true, 1)),
+				},
+			})
+			return err
+		}
 		return nil
 	})
 	gocord.On[gateway.InteractionCreate](c, func(ctx context.Context, in *gateway.InteractionCreate) error {

@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"time"
@@ -67,6 +69,15 @@ func NewWithHTTP(token string, bot bool, hc *http.Client) *Client {
 
 func (c *Client) SetApplicationID(id string) { c.appID = id }
 func (c *Client) ApplicationID() string      { return c.appID }
+
+// seg escapes one path segment. Numeric snowflakes and @me pass through;
+// anything else is PathEscaped so tainted input cannot change the route.
+func seg(s string) string {
+	if s == "@me" || isSnowflake(s) {
+		return s
+	}
+	return url.PathEscape(s)
+}
 
 func isSnowflake(s string) bool {
 	if len(s) < 1 || len(s) > 24 {
@@ -152,6 +163,14 @@ func sanitizeReason(s string) string {
 	return s
 }
 
+// msgSeg is seg plus the @original pseudo-ID used by webhook routes.
+func msgSeg(s string) string {
+	if s == "@original" {
+		return s
+	}
+	return seg(s)
+}
+
 // redactPath replaces credential-equivalent segments (webhook and
 // interaction tokens) so they never leak into error messages or logs.
 func redactPath(path string) string {
@@ -181,7 +200,143 @@ func (c *Client) DoWithHeaders(ctx context.Context, method, path string, body, o
 			return err
 		}
 	}
+	return c.doRaw(ctx, method, path, bodyBytes, body != nil, "application/json", out, headers)
+}
+
+// File is an upload for multipart requests (message attachments,
+// sticker images). Data is held in memory; keep uploads small.
+// Name is sanitized (no path separators, quotes or newlines) and the
+// number and size of files are capped (10 files, 25 MiB each).
+type File struct {
+	Name        string
+	ContentType string
+	Data        []byte
+}
+
+const (
+	maxUploadFiles = 10
+	maxUploadBytes = 25 << 20
+)
+
+func sanitizeFilename(name string) string {
+	name = strings.ReplaceAll(name, "\x00", "")
+	if i := strings.LastIndexAny(name, "/\\"); i >= 0 {
+		name = name[i+1:]
+	}
+	name = strings.Map(func(r rune) rune {
+		switch r {
+		case '"', ';', '\r', '\n':
+			return '_'
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." {
+		name = "file"
+	}
+	return name
+}
+
+func sanitizeContentType(ct string) string {
+	if i := strings.IndexByte(ct, ';'); i >= 0 {
+		ct = ct[:i]
+	}
+	ct = strings.TrimSpace(ct)
+	if ct == "" || strings.ContainsAny(ct, "\r\n") {
+		return "application/octet-stream"
+	}
+	return ct
+}
+
+// DoMultipartForm sends discrete form fields plus files under fileField.
+// Used by endpoints that do not take payload_json (e.g. sticker create).
+func (c *Client) DoMultipartForm(ctx context.Context, method, path string, fields map[string]string, fileField string, files []File, out interface{}, headers map[string]string) error {
+	if len(files) > maxUploadFiles {
+		return fmt.Errorf("multipart: too many files (%d, max %d)", len(files), maxUploadFiles)
+	}
+	var total int
+	for _, f := range files {
+		total += len(f.Data)
+	}
+	if total > maxUploadBytes {
+		return fmt.Errorf("multipart: total upload too large (%d bytes, max %d)", total, maxUploadBytes)
+	}
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if err := w.WriteField(k, v); err != nil {
+			return err
+		}
+	}
+	for _, f := range files {
+		h := make(textproto.MIMEHeader)
+		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, fileField, sanitizeFilename(f.Name)))
+		h.Set("Content-Type", sanitizeContentType(f.ContentType))
+		fw, err := w.CreatePart(h)
+		if err != nil {
+			return err
+		}
+		if _, err := fw.Write(f.Data); err != nil {
+			return err
+		}
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	return c.doRaw(ctx, method, path, buf.Bytes(), true, w.FormDataContentType(), out, headers)
+}
+
+// DoMultipart sends payload as the payload_json part plus files[0..n].
+// Use it for endpoints that require multipart/form-data.
+func (c *Client) DoMultipart(ctx context.Context, method, path string, payload interface{}, files []File, out interface{}, headers map[string]string) error {
+	if len(files) > maxUploadFiles {
+		return fmt.Errorf("multipart: too many files (%d, max %d)", len(files), maxUploadFiles)
+	}
+	var total int
+	for _, f := range files {
+		total += len(f.Data)
+	}
+	if total > maxUploadBytes {
+		return fmt.Errorf("multipart: total upload too large (%d bytes, max %d)", total, maxUploadBytes)
+	}
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	if payload != nil {
+		pj, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		fw, err := w.CreateFormField("payload_json")
+		if err != nil {
+			return err
+		}
+		if _, err := fw.Write(pj); err != nil {
+			return err
+		}
+	}
+	for i, f := range files {
+		h := make(textproto.MIMEHeader)
+		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="files[%d]"; filename="%s"`, i, sanitizeFilename(f.Name)))
+		h.Set("Content-Type", sanitizeContentType(f.ContentType))
+		fw, err := w.CreatePart(h)
+		if err != nil {
+			return err
+		}
+		if _, err := fw.Write(f.Data); err != nil {
+			return err
+		}
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	return c.doRaw(ctx, method, path, buf.Bytes(), true, w.FormDataContentType(), out, headers)
+}
+
+func (c *Client) doRaw(ctx context.Context, method, path string, bodyBytes []byte, hasBody bool, contentType string, out interface{}, headers map[string]string) error {
 	key := bucketKey(method, path)
+	if c.limiter.authBlocked(key) {
+		return &AuthError{Failures: 3, Route: key}
+	}
 	b := c.limiter.bucketFor(key)
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if d := c.limiter.waitGlobal(); d > 0 {
@@ -209,8 +364,8 @@ func (c *Client) DoWithHeaders(ctx context.Context, method, path string, body, o
 			}
 			req.Header.Set(k, v)
 		}
-		if body != nil {
-			req.Header.Set("Content-Type", "application/json")
+		if hasBody {
+			req.Header.Set("Content-Type", contentType)
 		}
 		resp, err := c.http.Do(req)
 		if err != nil {
@@ -239,6 +394,7 @@ func (c *Client) DoWithHeaders(ctx context.Context, method, path string, body, o
 		}
 		switch resp.StatusCode {
 		case http.StatusOK, http.StatusCreated, http.StatusNoContent:
+			c.limiter.authOK(key)
 			if out != nil && len(respBody) > 0 && resp.StatusCode != http.StatusNoContent {
 				if err := json.Unmarshal(respBody, out); err != nil {
 					return fmt.Errorf("decode %s %s: %w", method, redactPath(path), err)
@@ -288,11 +444,22 @@ func (c *Client) DoWithHeaders(ctx context.Context, method, path string, body, o
 		default:
 			if resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504 {
 				if attempt < maxRetries {
-					if err := sleepCtx(ctx, time.Duration(attempt+1)*300*time.Millisecond); err != nil {
+					d := time.Duration(attempt+1) * 300 * time.Millisecond
+					if ra := atof(h.Get("Retry-After")); ra > 0 {
+						if ra > 300 {
+							ra = 300
+						}
+						d = time.Duration(ra * float64(time.Second))
+					}
+					if err := sleepCtx(ctx, d); err != nil {
 						return err
 					}
 					continue
 				}
+			}
+			if resp.StatusCode == http.StatusUnauthorized {
+				c.limiter.authFailed(key)
+				return parseAPIError(resp.StatusCode, respBody)
 			}
 			return parseAPIError(resp.StatusCode, respBody)
 		}

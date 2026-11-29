@@ -27,6 +27,18 @@ func parseAPIError(status int, body []byte) error {
 	return &e
 }
 
+// AuthError is returned without making a request once repeated 401s
+// suggest the token is invalid. It protects against Cloudflare bans
+// (10k invalid requests / 10min) when a bot keeps running deaf.
+type AuthError struct {
+	Failures int
+	Route    string
+}
+
+func (e *AuthError) Error() string {
+	return fmt.Sprintf("discord: authorization failed repeatedly on %s, refusing to retry (check the token)", e.Route)
+}
+
 // RateLimitedError is returned when retries are exhausted.
 // Scope mirrors the X-RateLimit-Scope header ("user", "global" or
 // "shared"); shared-scope 429s do not count toward Cloudflare bans.

@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -15,11 +16,11 @@ type GuildService struct{ c *Client }
 func (c *Client) Guilds() *GuildService { return &GuildService{c} }
 
 func (s *GuildService) Get(ctx context.Context, id discord.ID) (*discord.Guild, error) {
-	return Get[discord.Guild](ctx, s.c, "/guilds/"+string(id))
+	return Get[discord.Guild](ctx, s.c, "/guilds/"+seg(string(id)))
 }
 
 func (s *GuildService) Preview(ctx context.Context, id discord.ID) (*discord.GuildPreview, error) {
-	return Get[discord.GuildPreview](ctx, s.c, "/guilds/"+string(id)+"/preview")
+	return Get[discord.GuildPreview](ctx, s.c, "/guilds/"+seg(string(id))+"/preview")
 }
 
 type GuildCreate struct {
@@ -62,18 +63,102 @@ type GuildEdit struct {
 
 func (s *GuildService) Edit(ctx context.Context, id discord.ID, p GuildEdit) (*discord.Guild, error) {
 	var out discord.Guild
-	if err := s.c.Do(ctx, http.MethodPatch, "/guilds/"+string(id), p, &out); err != nil {
+	if err := s.c.Do(ctx, http.MethodPatch, "/guilds/"+seg(string(id)), p, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
 func (s *GuildService) Channels(ctx context.Context, guildID discord.ID) ([]discord.Channel, error) {
-	return GetSlice[discord.Channel](ctx, s.c, "/guilds/"+string(guildID)+"/channels")
+	return GetSlice[discord.Channel](ctx, s.c, "/guilds/"+seg(string(guildID))+"/channels")
+}
+
+func (s *GuildService) GetBan(ctx context.Context, guildID, userID discord.ID) (*discord.Ban, error) {
+	return Get[discord.Ban](ctx, s.c, "/guilds/"+seg(string(guildID))+"/bans/"+seg(string(userID)))
+}
+
+type BulkBan struct {
+	UserIDs []discord.ID `json:"user_ids"`
+}
+
+func (s *GuildService) BulkBan(ctx context.Context, guildID discord.ID, userIDs []discord.ID, deleteSeconds int, reason string) error {
+	if len(userIDs) > 200 {
+		return fmt.Errorf("bulk ban: max 200 users, got %d", len(userIDs))
+	}
+	if deleteSeconds < 0 {
+		deleteSeconds = 0
+	}
+	if deleteSeconds > 604800 {
+		deleteSeconds = 604800
+	}
+	var headers map[string]string
+	if reason != "" {
+		headers = map[string]string{"X-Audit-Log-Reason": sanitizeReason(reason)}
+	}
+	return s.c.DoWithHeaders(ctx, http.MethodPost, "/guilds/"+seg(string(guildID))+"/bulk-ban",
+		map[string]interface{}{"user_ids": userIDs, "delete_message_seconds": deleteSeconds}, nil, headers)
+}
+
+// ModifyChannelPositions reorders guild channels in bulk.
+func (s *GuildService) ModifyChannelPositions(ctx context.Context, guildID discord.ID, positions []ChannelPosition) error {
+	return s.c.Do(ctx, http.MethodPatch, "/guilds/"+seg(string(guildID))+"/channels", positions, nil)
+}
+
+// ChannelPosition is one entry of a bulk channel reorder.
+type ChannelPosition struct {
+	ID              discord.ID  `json:"id"`
+	Position        *int        `json:"position,omitempty"`
+	LockPermissions *bool       `json:"lock_permissions,omitempty"`
+	ParentID        *discord.ID `json:"parent_id,omitempty"`
+}
+
+// Invites lists the guild invites.
+func (s *GuildService) Invites(ctx context.Context, guildID discord.ID) ([]discord.Invite, error) {
+	return GetSlice[discord.Invite](ctx, s.c, "/guilds/"+seg(string(guildID))+"/invites")
+}
+
+// pruneDays clamps to Discord's 1..30 range.
+func pruneDays(days int) int {
+	if days < 1 {
+		return 1
+	}
+	if days > 30 {
+		return 30
+	}
+	return days
+}
+
+// PruneCount returns how many members would be removed by a prune.
+func (s *GuildService) PruneCount(ctx context.Context, guildID discord.ID, days int, includeRoles ...discord.ID) (int, error) {
+	v := url.Values{"days": []string{strconv.Itoa(pruneDays(days))}}
+	for _, r := range includeRoles {
+		v.Add("include_roles", string(r))
+	}
+	out, err := Get[struct {
+		Pruned int `json:"pruned"`
+	}](ctx, s.c, "/guilds/"+seg(string(guildID))+"/prune?"+v.Encode())
+	if err != nil {
+		return 0, err
+	}
+	return out.Pruned, nil
+}
+
+// PruneBegin starts a prune with the given inactivity days.
+func (s *GuildService) PruneBegin(ctx context.Context, guildID discord.ID, days int, computeCount bool, includeRoles []discord.ID, reason string) error {
+	var headers map[string]string
+	if reason != "" {
+		headers = map[string]string{"X-Audit-Log-Reason": sanitizeReason(reason)}
+	}
+	roles := make([]string, 0, len(includeRoles))
+	for _, r := range includeRoles {
+		roles = append(roles, string(r))
+	}
+	return s.c.DoWithHeaders(ctx, http.MethodPost, "/guilds/"+seg(string(guildID))+"/prune",
+		map[string]interface{}{"days": pruneDays(days), "compute_prune_count": computeCount, "include_roles": roles}, nil, headers)
 }
 
 func (s *GuildService) Bans(ctx context.Context, guildID discord.ID) ([]discord.Ban, error) {
-	return GetSlice[discord.Ban](ctx, s.c, "/guilds/"+string(guildID)+"/bans")
+	return GetSlice[discord.Ban](ctx, s.c, "/guilds/"+seg(string(guildID))+"/bans")
 }
 
 func (s *GuildService) Ban(ctx context.Context, guildID, userID discord.ID, reason string, deleteDays int) error {
@@ -91,15 +176,15 @@ func (s *GuildService) Ban(ctx context.Context, guildID, userID discord.ID, reas
 	if reason != "" {
 		headers = map[string]string{"X-Audit-Log-Reason": sanitizeReason(reason)}
 	}
-	return s.c.DoWithHeaders(ctx, http.MethodPut, "/guilds/"+string(guildID)+"/bans/"+string(userID), body, nil, headers)
+	return s.c.DoWithHeaders(ctx, http.MethodPut, "/guilds/"+seg(string(guildID))+"/bans/"+seg(string(userID)), body, nil, headers)
 }
 
 func (s *GuildService) Unban(ctx context.Context, guildID, userID discord.ID) error {
-	return s.c.Do(ctx, http.MethodDelete, "/guilds/"+string(guildID)+"/bans/"+string(userID), nil, nil)
+	return s.c.Do(ctx, http.MethodDelete, "/guilds/"+seg(string(guildID))+"/bans/"+seg(string(userID)), nil, nil)
 }
 
 func (s *GuildService) Leave(ctx context.Context, guildID discord.ID) error {
-	return s.c.Do(ctx, http.MethodDelete, "/users/@me/guilds/"+string(guildID), nil, nil)
+	return s.c.Do(ctx, http.MethodDelete, "/users/@me/guilds/"+seg(string(guildID)), nil, nil)
 }
 
 // MemberService covers guild members.
@@ -108,11 +193,11 @@ type MemberService struct{ c *Client }
 func (c *Client) Members() *MemberService { return &MemberService{c} }
 
 func (s *MemberService) Get(ctx context.Context, guildID, userID discord.ID) (*discord.Member, error) {
-	return Get[discord.Member](ctx, s.c, "/guilds/"+string(guildID)+"/members/"+string(userID))
+	return Get[discord.Member](ctx, s.c, "/guilds/"+seg(string(guildID))+"/members/"+seg(string(userID)))
 }
 
 func (s *MemberService) Me(ctx context.Context, guildID discord.ID) (*discord.Member, error) {
-	return Get[discord.Member](ctx, s.c, "/guilds/"+string(guildID)+"/members/@me")
+	return Get[discord.Member](ctx, s.c, "/guilds/"+seg(string(guildID))+"/members/@me")
 }
 
 func (s *MemberService) List(ctx context.Context, guildID discord.ID, limit int, after discord.ID) ([]discord.Member, error) {
@@ -127,7 +212,7 @@ func (s *MemberService) List(ctx context.Context, guildID discord.ID, limit int,
 	if after != "" {
 		v.Set("after", string(after))
 	}
-	path := "/guilds/" + string(guildID) + "/members"
+	path := "/guilds/" + seg(string(guildID)) + "/members"
 	if len(v) > 0 {
 		path += "?" + v.Encode()
 	}
@@ -145,22 +230,22 @@ type MemberEdit struct {
 
 func (s *MemberService) Edit(ctx context.Context, guildID, userID discord.ID, p MemberEdit) (*discord.Member, error) {
 	var out discord.Member
-	if err := s.c.Do(ctx, http.MethodPatch, "/guilds/"+string(guildID)+"/members/"+string(userID), p, &out); err != nil {
+	if err := s.c.Do(ctx, http.MethodPatch, "/guilds/"+seg(string(guildID))+"/members/"+seg(string(userID)), p, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
 func (s *MemberService) Remove(ctx context.Context, guildID, userID discord.ID) error {
-	return s.c.Do(ctx, http.MethodDelete, "/guilds/"+string(guildID)+"/members/"+string(userID), nil, nil)
+	return s.c.Do(ctx, http.MethodDelete, "/guilds/"+seg(string(guildID))+"/members/"+seg(string(userID)), nil, nil)
 }
 
 func (s *MemberService) AddRole(ctx context.Context, guildID, userID, roleID discord.ID) error {
-	return s.c.Do(ctx, http.MethodPut, "/guilds/"+string(guildID)+"/members/"+string(userID)+"/roles/"+string(roleID), nil, nil)
+	return s.c.Do(ctx, http.MethodPut, "/guilds/"+seg(string(guildID))+"/members/"+seg(string(userID))+"/roles/"+seg(string(roleID)), nil, nil)
 }
 
 func (s *MemberService) RemoveRole(ctx context.Context, guildID, userID, roleID discord.ID) error {
-	return s.c.Do(ctx, http.MethodDelete, "/guilds/"+string(guildID)+"/members/"+string(userID)+"/roles/"+string(roleID), nil, nil)
+	return s.c.Do(ctx, http.MethodDelete, "/guilds/"+seg(string(guildID))+"/members/"+seg(string(userID))+"/roles/"+seg(string(roleID)), nil, nil)
 }
 
 // RoleService covers guild roles.
@@ -169,7 +254,7 @@ type RoleService struct{ c *Client }
 func (c *Client) Roles() *RoleService { return &RoleService{c} }
 
 func (s *RoleService) List(ctx context.Context, guildID discord.ID) ([]discord.Role, error) {
-	return GetSlice[discord.Role](ctx, s.c, "/guilds/"+string(guildID)+"/roles")
+	return GetSlice[discord.Role](ctx, s.c, "/guilds/"+seg(string(guildID))+"/roles")
 }
 
 type RoleParams struct {
@@ -181,17 +266,17 @@ type RoleParams struct {
 }
 
 func (s *RoleService) Create(ctx context.Context, guildID discord.ID, p RoleParams) (*discord.Role, error) {
-	return Post[discord.Role](ctx, s.c, "/guilds/"+string(guildID)+"/roles", p)
+	return Post[discord.Role](ctx, s.c, "/guilds/"+seg(string(guildID))+"/roles", p)
 }
 
 func (s *RoleService) Edit(ctx context.Context, guildID, roleID discord.ID, p RoleParams) (*discord.Role, error) {
 	var out discord.Role
-	if err := s.c.Do(ctx, http.MethodPatch, "/guilds/"+string(guildID)+"/roles/"+string(roleID), p, &out); err != nil {
+	if err := s.c.Do(ctx, http.MethodPatch, "/guilds/"+seg(string(guildID))+"/roles/"+seg(string(roleID)), p, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
 func (s *RoleService) Delete(ctx context.Context, guildID, roleID discord.ID) error {
-	return s.c.Do(ctx, http.MethodDelete, "/guilds/"+string(guildID)+"/roles/"+string(roleID), nil, nil)
+	return s.c.Do(ctx, http.MethodDelete, "/guilds/"+seg(string(guildID))+"/roles/"+seg(string(roleID)), nil, nil)
 }

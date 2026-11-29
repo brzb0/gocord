@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0] - 2026-11-30
+
+### Added
+- Message attachments via multipart (auto-filled attachment refs), emoji/sticker create/edit/delete
+- Poll sending (builders.NewPoll) and Message.Poll on receive; components V2 types + helpers
+- Monetization: SKUs().List, Entitlements().List/CreateTest/Consume/DeleteTest + ENTITLEMENT_* events
+- 30+ gateway events (threads, reactions, invites, polls votes, audit log, integrations, webhooks...)
+- Missing endpoints: thread members/archived, channel permissions, followers, group DMs, ban get/bulk, channel positions, invites list, prune, member search, webhook messages, followup edit/delete, stage/scheduled-event get/edit, user modify/get-member
+- Dispatcher.SetAsync, 401 circuit breaker, path segment escaping (seg), store-copy cache
+- CI workflow (build/vet/test incl. -race), bot example with poll and V2 demo
+- Multipart uploads hardened (filename/content-type sanitized, 10 files / 25 MiB caps)
+- Poll validation (1..10 answers, emoji support, duration clamp) and @original-safe webhook paths
+- 401 breaker scoped per route; 5xx Retry-After honored up to 300s; prune/bulk-ban limits
+- Dispatcher.SetAsync race-free; cache deep-copies stored members/roles/users; RemoveChannel cleanup
+
 ## [0.1.1] - 2026-11-29
 
 ### Fixed

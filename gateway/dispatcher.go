@@ -24,7 +24,8 @@ type group struct {
 //
 // dispatch runs synchronously on the gateway read loop: handlers must not
 // block (no network I/O without tight timeouts). A slow handler delays the
-// next ReadMessage, heartbeat processing and ACK tracking.
+// next ReadMessage, heartbeat processing and ACK tracking. Call SetAsync
+// to opt into background delivery instead.
 //
 // Coverage is partial: only types with a RegisterEvent entry can be used
 // with On[T]; unregistered types panic. Add registrations as needed.
@@ -33,6 +34,54 @@ type Dispatcher struct {
 	handlers map[string][]*group
 	errMu    sync.RWMutex
 	onError  func(event string, err error)
+
+	asyncMu sync.RWMutex
+	astate  *asyncState
+}
+
+// asyncState is immutable once published: workers only ever read the
+// snapshot they were spawned with, so reconfiguring never races.
+type asyncState struct {
+	queue chan dispatchReq
+	quit  chan struct{}
+}
+
+type dispatchReq struct {
+	ctx   context.Context
+	event string
+	raw   json.RawMessage
+}
+
+// SetAsync moves handler delivery to worker goroutines.
+// Ordering guarantees are lost and a slow consumer drops events (reported
+// via OnError as queue full). Call with n<=0 to return to synchronous
+// delivery. Prefer sync handlers unless the read loop is the bottleneck.
+func (d *Dispatcher) SetAsync(workers, queue int) {
+	d.asyncMu.Lock()
+	defer d.asyncMu.Unlock()
+	if d.astate != nil {
+		close(d.astate.quit)
+		d.astate = nil
+	}
+	if workers <= 0 || queue <= 0 {
+		return
+	}
+	st := &asyncState{queue: make(chan dispatchReq, queue), quit: make(chan struct{})}
+	d.astate = st
+	for i := 0; i < workers; i++ {
+		go d.worker(st)
+	}
+}
+
+func (d *Dispatcher) worker(st *asyncState) {
+	for {
+		select {
+		case <-st.quit:
+			return
+		case r := <-st.queue:
+			d.dispatchSync(r.ctx, r.event, r.raw)
+		}
+	}
 }
 
 func NewDispatcher() *Dispatcher {
@@ -114,6 +163,21 @@ func OnFunc[T any](d *Dispatcher, event string, fn Handler[T]) {
 }
 
 func (d *Dispatcher) dispatch(ctx context.Context, event string, raw json.RawMessage) {
+	d.asyncMu.RLock()
+	st := d.astate
+	d.asyncMu.RUnlock()
+	if st != nil {
+		select {
+		case st.queue <- dispatchReq{context.WithoutCancel(ctx), event, raw}:
+		default:
+			d.report(event, fmt.Errorf("gateway: dispatch queue full, event dropped"))
+		}
+		return
+	}
+	d.dispatchSync(ctx, event, raw)
+}
+
+func (d *Dispatcher) dispatchSync(ctx context.Context, event string, raw json.RawMessage) {
 	d.mu.RLock()
 	groups := append([]*group(nil), d.handlers[event]...)
 	d.mu.RUnlock()
@@ -177,7 +241,44 @@ func init() {
 	RegisterEvent[MessageReactionAdd]("MESSAGE_REACTION_ADD")
 	RegisterEvent[TypingStart]("TYPING_START")
 	RegisterEvent[AutoModRuleCreate]("AUTO_MODERATION_RULE_CREATE")
+	RegisterEvent[AutoModRuleUpdate]("AUTO_MODERATION_RULE_UPDATE")
+	RegisterEvent[AutoModRuleDelete]("AUTO_MODERATION_RULE_DELETE")
+	RegisterEvent[AutoModActionExecution]("AUTO_MODERATION_ACTION_EXECUTION")
 	RegisterEvent[ScheduledEventCreate]("GUILD_SCHEDULED_EVENT_CREATE")
+	RegisterEvent[ScheduledEventUpdate]("GUILD_SCHEDULED_EVENT_UPDATE")
+	RegisterEvent[ScheduledEventDelete]("GUILD_SCHEDULED_EVENT_DELETE")
+	RegisterEvent[ScheduledEventUserAdd]("GUILD_SCHEDULED_EVENT_USER_ADD")
+	RegisterEvent[ScheduledEventUserRemove]("GUILD_SCHEDULED_EVENT_USER_REMOVE")
+	RegisterEvent[ThreadUpdate]("THREAD_UPDATE")
+	RegisterEvent[ThreadDelete]("THREAD_DELETE")
+	RegisterEvent[ThreadListSync]("THREAD_LIST_SYNC")
+	RegisterEvent[ThreadMemberUpdate]("THREAD_MEMBER_UPDATE")
+	RegisterEvent[ThreadMembersUpdate]("THREAD_MEMBERS_UPDATE")
+	RegisterEvent[ChannelPinsUpdate]("CHANNEL_PINS_UPDATE")
+	RegisterEvent[GuildAuditLogEntryCreate]("GUILD_AUDIT_LOG_ENTRY_CREATE")
+	RegisterEvent[GuildEmojisUpdate]("GUILD_EMOJIS_UPDATE")
+	RegisterEvent[GuildStickersUpdate]("GUILD_STICKERS_UPDATE")
+	RegisterEvent[GuildIntegrationsUpdate]("GUILD_INTEGRATIONS_UPDATE")
+	RegisterEvent[GuildMembersChunk]("GUILD_MEMBERS_CHUNK")
+	RegisterEvent[IntegrationCreate]("INTEGRATION_CREATE")
+	RegisterEvent[IntegrationUpdate]("INTEGRATION_UPDATE")
+	RegisterEvent[IntegrationDelete]("INTEGRATION_DELETE")
+	RegisterEvent[InviteCreate]("INVITE_CREATE")
+	RegisterEvent[InviteDelete]("INVITE_DELETE")
+	RegisterEvent[UserUpdate]("USER_UPDATE")
+	RegisterEvent[WebhooksUpdate]("WEBHOOKS_UPDATE")
+	RegisterEvent[StageInstanceCreate]("STAGE_INSTANCE_CREATE")
+	RegisterEvent[StageInstanceUpdate]("STAGE_INSTANCE_UPDATE")
+	RegisterEvent[StageInstanceDelete]("STAGE_INSTANCE_DELETE")
+	RegisterEvent[MessagePollVoteAdd]("MESSAGE_POLL_VOTE_ADD")
+	RegisterEvent[MessagePollVoteRemove]("MESSAGE_POLL_VOTE_REMOVE")
+	RegisterEvent[EntitlementCreate]("ENTITLEMENT_CREATE")
+	RegisterEvent[EntitlementUpdate]("ENTITLEMENT_UPDATE")
+	RegisterEvent[EntitlementDelete]("ENTITLEMENT_DELETE")
+	RegisterEvent[MessageReactionRemove]("MESSAGE_REACTION_REMOVE")
+	RegisterEvent[MessageReactionRemoveAll]("MESSAGE_REACTION_REMOVE_ALL")
+	RegisterEvent[MessageReactionRemoveEmoji]("MESSAGE_REACTION_REMOVE_EMOJI")
+	RegisterEvent[ApplicationCommandPermissionsUpdate]("APPLICATION_COMMAND_PERMISSIONS_UPDATE")
 }
 
 // On registers a typed handler, resolving the event name from T.

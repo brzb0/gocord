@@ -58,6 +58,35 @@ user, err := oauth2.User(ctx, tok.AccessToken)
 Both calls reject empty inputs locally and return typed errors for
 Discord error payloads (`invalid_grant`, ...).
 
+## Polls and components V2
+
+```go
+poll := builders.NewPoll("Best language?").Answer("Go").Answer("Rust").DurationHours(24).BuildPtr()
+_, _ = c.Messages().Send(ctx, channelID, builders.NewMessage().Content("vote").Build())
+// V2 layout (needs ComponentsV2Flag)
+row := builders.Container(nil, builders.TextDisplay("# Title"), builders.Separator(true, 1))
+```
+
+Ask for `AUTO_MODERATION_*` and poll intents when using those events.
+
+## Resilience
+
+- Repeated 401s trip a 5-minute circuit breaker (`rest.AuthError`) instead
+  of hammering Discord toward a Cloudflare ban.
+- `Dispatcher.SetAsync(workers, queue)` moves delivery off the read loop
+  (ordering is lost; full queues drop with an `OnError` report).
+
+## Polls in messages
+
+```go
+poll := builders.NewPoll("Best language?").Answer("Go").AnswerWithEmoji("Rust", "\U0001F980").DurationHours(24)
+_, _ = c.Messages().Send(ctx, channelID, builders.NewMessage().Content("vote").Build())
+// attach with rest.SendParams{Poll: poll.BuildPtr(), Files: ...}
+```
+
+Polls need 1..10 answers and a question; duration clamps to 1..768h.
+Invalid polls fail at marshal time with `*discord.PollError`.
+
 ## Testing
 
 ```bash

@@ -197,6 +197,13 @@ const (
 	ComponentRoleSelect        ComponentType = 6
 	ComponentMentionableSelect ComponentType = 7
 	ComponentChannelSelect     ComponentType = 8
+	ComponentSection           ComponentType = 9
+	ComponentTextDisplay       ComponentType = 10
+	ComponentThumbnail         ComponentType = 11
+	ComponentMediaGallery      ComponentType = 12
+	ComponentFile              ComponentType = 13
+	ComponentSeparator         ComponentType = 14
+	ComponentContainer         ComponentType = 17
 )
 
 type ButtonStyle int

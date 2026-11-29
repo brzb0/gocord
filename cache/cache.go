@@ -73,6 +73,14 @@ func (c *MemoryCache) StoreGuild(g *discord.Guild) {
 	if g == nil {
 		return
 	}
+	// Copy on store: the caller keeps owning its slices, so mutating
+	// the input afterwards cannot corrupt the cache.
+	cp := *g
+	cp.Members = append([]discord.Member(nil), g.Members...)
+	cp.Channels = append([]discord.Channel(nil), g.Channels...)
+	cp.Threads = append([]discord.Channel(nil), g.Threads...)
+	cp.Roles = append([]discord.Role(nil), g.Roles...)
+	g = &cp
 	gid := string(g.ID)
 	c.guildMu.Lock()
 	c.guilds[gid] = g
@@ -97,6 +105,8 @@ func (c *MemoryCache) StoreGuild(g *discord.Guild) {
 			continue
 		}
 		cp := m
+		cu := *m.User
+		cp.User = &cu
 		uid := string(m.User.ID)
 		c.memberMu.Lock()
 		if c.members[gid] == nil {
@@ -105,7 +115,7 @@ func (c *MemoryCache) StoreGuild(g *discord.Guild) {
 		c.members[gid][uid] = &cp
 		c.memberMu.Unlock()
 		c.userMu.Lock()
-		c.users[uid] = m.User
+		c.users[uid] = &cu
 		c.userMu.Unlock()
 	}
 	for i := range g.Roles {
@@ -247,6 +257,8 @@ func (c *MemoryCache) StoreChannel(ch *discord.Channel) {
 	if ch == nil {
 		return
 	}
+	cp := *ch
+	ch = &cp
 	if ch.GuildID != "" {
 		c.chanGuildMu.Lock()
 		c.chanGuild[string(ch.ID)] = string(ch.GuildID)
@@ -282,6 +294,9 @@ func (c *MemoryCache) Channel(id discord.ID) (*discord.Channel, bool) {
 }
 
 func (c *MemoryCache) RemoveChannel(id discord.ID) {
+	c.chanGuildMu.Lock()
+	delete(c.chanGuild, string(id))
+	c.chanGuildMu.Unlock()
 	c.chanMu.Lock()
 	defer c.chanMu.Unlock()
 	delete(c.channels, string(id))
@@ -291,6 +306,10 @@ func (c *MemoryCache) StoreMember(guildID discord.ID, m *discord.Member) {
 	if m == nil || m.User == nil {
 		return
 	}
+	cp := *m
+	cu := *m.User
+	cp.User = &cu
+	m = &cp
 	uid := string(m.User.ID)
 	c.memberMu.Lock()
 	if c.members[string(guildID)] == nil {
@@ -299,7 +318,7 @@ func (c *MemoryCache) StoreMember(guildID discord.ID, m *discord.Member) {
 	c.members[string(guildID)][uid] = m
 	c.memberMu.Unlock()
 	c.userMu.Lock()
-	c.users[uid] = m.User
+	c.users[uid] = cp.User
 	c.userMu.Unlock()
 }
 
@@ -320,6 +339,8 @@ func (c *MemoryCache) StoreRole(guildID discord.ID, r *discord.Role) {
 	if r == nil {
 		return
 	}
+	cp := *r
+	r = &cp
 	c.roleMu.Lock()
 	defer c.roleMu.Unlock()
 	if c.roles[string(guildID)] == nil {

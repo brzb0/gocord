@@ -74,10 +74,55 @@ func (b *bucket) expired(now time.Time) bool {
 }
 
 // limiter tracks per-bucket and global rate limits.
+// authState tracks 401s for one route so a single failing endpoint
+// cannot brick the whole bot, while a dead token still trips quickly
+// everywhere (it 401s on every route).
+type authState struct {
+	fails int
+	last  time.Time
+}
+
 type limiter struct {
 	mu      sync.RWMutex
 	buckets map[string]*bucket
 	global  time.Time
+	auth    map[string]*authState
+}
+
+// authBlocked reports whether this route should be refused without I/O.
+func (l *limiter) authBlocked(key string) bool {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	st, ok := l.auth[key]
+	return ok && st.fails >= 3 && time.Since(st.last) < 5*time.Minute
+}
+
+func (l *limiter) authFailed(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.auth == nil {
+		l.auth = map[string]*authState{}
+	}
+	if len(l.auth) > 1000 {
+		for k, st := range l.auth {
+			if time.Since(st.last) > 5*time.Minute {
+				delete(l.auth, k)
+			}
+		}
+	}
+	st, ok := l.auth[key]
+	if !ok {
+		st = &authState{}
+		l.auth[key] = st
+	}
+	st.fails++
+	st.last = time.Now()
+}
+
+func (l *limiter) authOK(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.auth, key)
 }
 
 func newLimiter() *limiter { return &limiter{buckets: map[string]*bucket{}} }

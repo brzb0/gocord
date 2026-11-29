@@ -117,6 +117,16 @@ func wireCache(disp *gateway.Dispatcher, ch *cache.MemoryCache) {
 		ch.StoreChannel(&c)
 		return nil
 	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.ThreadUpdate) error {
+		c := e.Channel
+		ch.StoreChannel(&c)
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.ThreadDelete) error {
+		c := e.Channel
+		ch.RemoveChannel(c.ID)
+		return nil
+	})
 	gateway.On(disp, func(ctx context.Context, e *gateway.GuildMemberAdd) error {
 		m := e.Member
 		ch.StoreMember(e.GuildID, &m)
@@ -180,6 +190,8 @@ func (c *Client) AuditLog() *rest.AuditLogService        { return c.rest.AuditLo
 func (c *Client) AutoMod() *rest.AutoModService          { return c.rest.AutoMod() }
 func (c *Client) Events() *rest.ScheduledEventService    { return c.rest.ScheduledEvents() }
 func (c *Client) Voice() *rest.VoiceService              { return c.rest.Voice() }
+func (c *Client) SKUs() *rest.SKUService                 { return c.rest.SKUs() }
+func (c *Client) Entitlements() *rest.EntitlementService { return c.rest.Entitlements() }
 func (c *Client) Cache() *cache.MemoryCache              { return c.cach }
 func (c *Client) Dispatcher() *gateway.Dispatcher        { return c.disp }
 
