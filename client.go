@@ -89,6 +89,24 @@ func wireCache(disp *gateway.Dispatcher, ch *cache.MemoryCache) {
 		ch.StoreGuild(&g)
 		return nil
 	})
+
+	gateway.On(disp, func(ctx context.Context, e *gateway.GuildCreate) error {
+		g2 := e.Guild
+		ch.SyncVoiceStates(g2.ID, g2.VoiceStates)
+		return nil
+	})
+	gateway.On(disp, func(ctx context.Context, e *gateway.VoiceStateUpdate) error {
+		if e.GuildID == nil {
+			return nil
+		}
+		if e.ChannelID == nil {
+			ch.DeleteVoiceState(*e.GuildID, e.UserID)
+			return nil
+		}
+		vs := e.VoiceState
+		ch.StoreVoiceState(*e.GuildID, &vs)
+		return nil
+	})
 	gateway.On(disp, func(ctx context.Context, e *gateway.ChannelCreate) error {
 		c := e.Channel
 		ch.StoreChannel(&c)

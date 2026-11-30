@@ -10,6 +10,34 @@ Discord replies with `VOICE_STATE_UPDATE` (session id) and
 `VOICE_SERVER_UPDATE` (endpoint + token), the voice manager dials the voice
 gateway, negotiates UDP (`xsalsa20_poly1305_suffix`) and streams RTP.
 
+## Debugging a dead connection
+
+The manager never dials silently (as long as `OnError` is set;
+without it failures are still returned by `Dial` but invisible in the
+background `tryConnect` loop). Hook `OnError` to see every failure with
+the exact stage prefix emitted by `dialWithURL`:
+`voice dial: bad endpoint`, `voice dial: gateway connect`,
+`voice dial: waiting for ready`, `voice dial: no common encryption mode`,
+`voice dial: udp dial`, `voice dial: udp discovery`,
+`voice dial: select protocol`, `voice dial: waiting for session description`,
+`voice dial: unsupported session mode`, `voice dial: bad session key`.
+
+```go
+vm.OnError(func(guildID discord.ID, err error) {
+	log.Printf("voice %s: %v", guildID, err)
+})
+```
+
+Common causes when `Conn` never becomes ready:
+
+- **UDP blocked** (`voice dial: udp` / `discover`): the host running the
+  bot must allow outbound UDP to Discord's voice servers.
+- **Wrong intent**: joining needs `GUILD_VOICE_STATES`.
+- **Session never arrives**: the bot must receive both `VOICE_SERVER_UPDATE`
+  and its own `VOICE_STATE_UPDATE` (with `session_id`).
+- **Reconnect is manual**: after a drop, call `Reconnect(guildID)`;
+nothing redials on its own.
+
 ## Joining a channel
 
 ```go
@@ -76,7 +104,46 @@ frames, _ := voice.OggReader(ogg).NextPacket()
 Set `voice.FFmpegPath` for custom installs. Skip the helper when a
 stream is already Opus — passthrough has zero CPU cost.
 
-## End-to-end encryption (non-DAVE)
+## End-to-end encryption
+
+Two flavors:
+
+- **Built-in `voice.E2E`** (XChaCha20 group key, pre-shared out of band).
+  Simple, no dependencies beyond `x/crypto`. See below.
+- **DAVE via `godave`** (`voice.DAVE`): standards-track SFrame media
+  crypto (MLS-Exporter keys, per-sender ratchets, replay protection).
+  Works bot-to-bot (or with any godave peer) *today*; interop with
+  official Discord clients needs godave's TreeKEM handshake (their
+  documented v0.1 path) plus a real-channel test, so it is **not**
+  claimed here.
+
+Groups are per voice channel: only members in the bot's current channel
+are added (tracked from VoiceStateUpdate). Leaving closes the session;
+rejoining starts a fresh group via EnableDAVE. Single writer per group:
+every member must apply membership changes in the same order — no
+concurrent Rotate/AddMember on two bots — and out-of-band blobs must
+arrive over an authenticated, fresh channel.
+
+```go
+d, _ := voice.NewDAVE(guildID, botUserID) // group id, bot user id
+mgr.EnableDAVE(guildID)                  // attaches on (re)connect
+defer mgr.DisableDAVE(guildID)
+
+// Outbound: encrypt, then send as the RTP payload (audio PT stays 120).
+wire, _ := d.ProtectAudio(opusFrame)
+_ = conn.SendOpus(wire) // transport xsalsa still applies underneath
+
+// Inbound: route() auto-decrypts by SSRC once known via Speaking events.
+// Keep membership in sync: VoiceStateUpdate -> d.HandleVoiceState,
+// Speaking -> d.HandleSpeaking (the manager wires both when enabled).
+_ = d.Rotate() // periodically, or on membership change
+```
+
+Peer groups across processes need out-of-band blob sync
+(`ExportJoinBlob`/`SyncFromBlob`); same-process and pre-shared groups
+just work. Unknown SSRCs and undecryptable frames are dropped silently.
+
+## End-to-end encryption, legacy built-in (non-DAVE)
 
 `voice.E2E` wraps payloads in `keyID(1) + nonce(24) + XChaCha20-Poly1305`
 *inside* the Discord transport encryption. The server only ever sees

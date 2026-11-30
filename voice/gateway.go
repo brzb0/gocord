@@ -33,6 +33,7 @@ type GatewayConn struct {
 
 	mu          sync.Mutex
 	writeMu     sync.Mutex
+	readMu      sync.Mutex
 	ws          *websocket.Conn
 	resumed     atomic.Bool
 	heartbeatMs float64
@@ -45,6 +46,9 @@ type GatewayConn struct {
 // gateway token is sent to it; the endpoint itself arrives over the
 // authenticated main gateway, so this is defense in depth.
 func DialVoiceGateway(dialURL string) (string, error) {
+	if strings.Contains(dialURL, "://") {
+		return "", fmt.Errorf("voice: endpoint must be a bare host[:port], got %q", dialURL)
+	}
 	host := strings.TrimSpace(dialURL)
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
@@ -109,7 +113,11 @@ func (c *GatewayConn) write(op int, v interface{}) error {
 	return ws.WriteJSON(map[string]interface{}{"op": op, "d": v})
 }
 
+// read takes a single in-flight read at a time so a timed-out
+// handshake cannot leave a second goroutine blocked in ReadMessage.
 func (c *GatewayConn) read() (Envelope, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
 	c.mu.Lock()
 	ws := c.ws
 	c.mu.Unlock()

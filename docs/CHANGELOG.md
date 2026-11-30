@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.4.0] - 2026-11-30
+
+### Security / correctness hardening (voice + DAVE)
+- Voice gateway reads serialized (no concurrent ReadMessage), 4007/4009-aware
+- DAVE sessions are per-channel: only same-channel members join the group;
+leaving a channel closes its session (rejoin starts fresh via EnableDAVE)
+- Stale-dial generation guard, drop() cancels contexts, fatal close aborts
+- msgSeg strict allowlist (@original or snowflake, else Discord 404s)
+- fileField sanitized; SendOpus/VideoTrack nil guards; prune/bulk limits
+- Ogg packets capped at 1 MiB; FU-A reassembly capped with seq validation
+- Cache: deep-copied voice members/users; RemoveGuild/RemoveChannel cleanup
+- Manager.OnError hook + staged dial errors (no more silent Dial failures);
+  docs/voice.md troubleshooting section for dead connections
+
+## [Unreleased]
+
+### Added
+- DAVE E2E via godave (bot-to-bot): voice.DAVE session, Protect/Unprotect
+audio+video, SSRC mapping, manager wiring (Enable/Disable/DAVE),
+Receive-path auto-decrypt, epoch retention, blob sync helpers
+- Guild voice_states in cache (Snapshot/Store/Delete/List + GUILD_CREATE
+sync + VoiceStateUpdate wiring), so bots see who was already in voice
+
+### Notes
+- DAVE interoperability with official Discord clients is NOT claimed:
+godave v0.0.0 covers bot-to-bot media crypto; TreeKEM against Discord's
+directory is its documented v0.1 path. Requires a real-channel test.
+
 ## [0.3.1]
 
 ### Fixed

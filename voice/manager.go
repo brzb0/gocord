@@ -26,8 +26,12 @@ type Manager struct {
 	dialing    map[string]bool
 	cancel     map[string]context.CancelFunc
 	dialGen    uint64
+	daves      map[string]*DAVE
+	daveOn     map[string]bool
+	selfChan   map[string]string
 	conns      map[string]*Client
 	sendOp     func(guildID discord.ID, channelID *discord.ID) error
+	onError    func(guildID discord.ID, err error)
 	onPacket   PacketHandler
 	onSpeaking func(guildID discord.ID, s Speaking)
 }
@@ -39,6 +43,9 @@ func NewManager(sendOp func(guildID discord.ID, channelID *discord.ID) error, on
 		pending:    map[string]*serverState{},
 		dialing:    map[string]bool{},
 		cancel:     map[string]context.CancelFunc{},
+		daves:      map[string]*DAVE{},
+		daveOn:     map[string]bool{},
+		selfChan:   map[string]string{},
 		conns:      map[string]*Client{},
 		sendOp:     sendOp,
 		onPacket:   onPacket,
@@ -59,6 +66,59 @@ func (m *Manager) Join(guildID, channelID discord.ID) error {
 		return fmt.Errorf("voice: no gateway sender wired")
 	}
 	return m.sendOp(guildID, &channelID)
+}
+
+// EnableDAVE creates a godave E2E session for a guild and attaches it
+// to the voice connection on dial. Group membership follows voice
+// states; Rotate on membership change to refresh the epoch.
+func (m *Manager) EnableDAVE(guildID discord.ID) (*DAVE, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.daveOn[string(guildID)] = true
+	if d, ok := m.daves[string(guildID)]; ok {
+		return d, nil
+	}
+	if m.selfID == "" {
+		return nil, fmt.Errorf("voice: unknown self user (wait for READY)")
+	}
+	uid, err := ParseSnowflake(string(m.selfID))
+	if err != nil {
+		return nil, err
+	}
+	d, err := NewDAVE(string(guildID), uid)
+	if err != nil {
+		return nil, err
+	}
+	m.daves[string(guildID)] = d
+	if c, ok := m.conns[string(guildID)]; ok {
+		c.SetDAVE(d)
+	}
+	return d, nil
+}
+
+// DisableDAVE closes the DAVE session for a guild. Map mutation
+// happens under a single lock; Close/SetDAVE run after unlock.
+func (m *Manager) DisableDAVE(guildID discord.ID) {
+	m.mu.Lock()
+	delete(m.daveOn, string(guildID))
+	d, ok := m.daves[string(guildID)]
+	delete(m.daves, string(guildID))
+	c, hasConn := m.conns[string(guildID)]
+	m.mu.Unlock()
+	if ok && d != nil {
+		_ = d.Close()
+	}
+	if hasConn {
+		c.SetDAVE(nil)
+	}
+}
+
+// DAVE returns the DAVE session for a guild, if enabled.
+func (m *Manager) DAVE(guildID discord.ID) (*DAVE, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.daves[string(guildID)]
+	return d, ok
 }
 
 // Leave asks the gateway to drop the voice connection.
@@ -90,12 +150,47 @@ func (m *Manager) HandleServerUpdate(guildID discord.ID, endpoint, token string)
 	m.tryConnect(guildID)
 }
 
+// trackDAVE mirrors guild voice membership into the DAVE group session.
+// Unknown or unparsable users are ignored; a nil channel means leave.
+func (m *Manager) trackDAVE(guildID, userID discord.ID, channelID *discord.ID) {
+	m.mu.Lock()
+	d, ok := m.daves[string(guildID)]
+	self := m.selfID
+	selfCh := m.selfChan[string(guildID)]
+	m.mu.Unlock()
+	if !ok || d == nil {
+		return
+	}
+	if userID == self {
+		return
+	}
+	uid, err := ParseSnowflake(string(userID))
+	if err != nil {
+		return
+	}
+	if channelID == nil || selfCh == "" || string(*channelID) != selfCh {
+		_ = d.HandleVoiceState(uid, false)
+		return
+	}
+	_ = d.HandleVoiceState(uid, true)
+}
+
 // HandleStateUpdate ingests VOICE_STATE_UPDATE payloads for our own user.
 // A nil channel means we left (or were moved out): the client is closed.
-func (m *Manager) HandleStateUpdate(guildID, userID discord.ID, channelID *discord.ID, sessionID string) {
+func (m *Manager) HandleStateUpdate(guildID discord.ID, userID discord.ID, channelID *discord.ID, sessionID string) {
 	m.mu.Lock()
 	self := m.selfID
+	if userID == self {
+		if channelID == nil {
+			m.selfChan[string(guildID)] = ""
+		} else {
+			m.selfChan[string(guildID)] = string(*channelID)
+		}
+	}
 	m.mu.Unlock()
+	// trackDAVE runs after selfChan is current so peers are evaluated
+	// against the right channel on both self and peer updates.
+	m.trackDAVE(guildID, userID, channelID)
 	if self == "" || userID != self {
 		return
 	}
@@ -111,12 +206,65 @@ func (m *Manager) HandleStateUpdate(guildID, userID discord.ID, channelID *disco
 	}
 	st.session = sessionID
 	m.mu.Unlock()
+	m.ensureDAVE(guildID, channelID)
 	m.tryConnect(guildID)
+}
+
+// ensureDAVE creates the DAVE session on first join when enabled.
+// Sessions are per-guild; membership is filtered to the bot's channel.
+func (m *Manager) ensureDAVE(guildID discord.ID, channelID *discord.ID) {
+	m.mu.Lock()
+	if !m.daveOn[string(guildID)] || channelID == nil {
+		m.mu.Unlock()
+		return
+	}
+	if _, ok := m.daves[string(guildID)]; ok {
+		m.mu.Unlock()
+		return
+	}
+	if m.selfID == "" {
+		m.mu.Unlock()
+		return
+	}
+	uid, err := ParseSnowflake(string(m.selfID))
+	m.mu.Unlock()
+	if err != nil {
+		m.reportErr(guildID, fmt.Errorf("voice: bad self id: %w", err))
+		return
+	}
+	d, err := NewDAVE(string(guildID), uid)
+	if err != nil {
+		m.reportErr(guildID, err)
+		return
+	}
+	m.mu.Lock()
+	m.daves[string(guildID)] = d
+	if c, ok := m.conns[string(guildID)]; ok {
+		c.SetDAVE(d)
+	}
+	m.mu.Unlock()
 }
 
 // Reconnect re-dials a dropped connection using the retained server
 // state. Dial failures and drops keep pending state so this can retry;
 // Leave clears it. Reconnect is a no-op while connected or dialing.
+// OnError registers a callback invoked with dial and connection
+// failures, so silent reconnect loops become visible to the host app.
+func (m *Manager) OnError(fn func(guildID discord.ID, err error)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onError = fn
+}
+
+func (m *Manager) reportErr(guildID discord.ID, err error) {
+	m.mu.Lock()
+	fn := m.onError
+	m.mu.Unlock()
+	if fn != nil && err != nil {
+		fn(guildID, err)
+	}
+}
+
 func (m *Manager) Reconnect(guildID discord.ID) {
 	m.tryConnect(guildID)
 }
@@ -167,11 +315,17 @@ func (m *Manager) tryConnect(guildID discord.ID) {
 			SessionID: st.session,
 			Token:     st.token,
 		}, onPacket, func(s Speaking) {
+			if dd, ok := m.DAVE(guildID); ok && dd != nil {
+				if uid, err := ParseSnowflake(s.UserID); err == nil {
+					dd.HandleSpeaking(s.SSRC, uid)
+				}
+			}
 			if onSpeaking != nil {
 				onSpeaking(guildID, s)
 			}
 		})
 		if err != nil {
+			m.reportErr(guildID, err)
 			return
 		}
 		m.mu.Lock()
@@ -182,9 +336,13 @@ func (m *Manager) tryConnect(guildID discord.ID) {
 			return
 		}
 		m.conns[string(guildID)] = c
+		if dd, ok := m.daves[string(guildID)]; ok && dd != nil {
+			c.SetDAVE(dd)
+		}
 		m.mu.Unlock()
 		failed = false
 		c.Run(ctx, func(err error) {
+			m.reportErr(guildID, err)
 			var fe *FatalError
 			if errors.As(err, &fe) {
 				m.drop(guildID, true)
@@ -205,15 +363,20 @@ func (m *Manager) pendingUnlocked(guildID discord.ID) (serverState, bool) {
 }
 
 // drop closes the connection. Pending state is kept so Reconnect can
-// retry; pass clear=true only when leaving for good.
+// retry; pass clear=true only when leaving for good. A cleared drop
+// also closes and discards the DAVE session: leaving a channel ends
+// that call's group, and a later join starts fresh via EnableDAVE.
 func (m *Manager) drop(guildID discord.ID, clear bool) {
 	m.mu.Lock()
 	c, ok := m.conns[string(guildID)]
 	delete(m.conns, string(guildID))
 	cancel, hasCancel := m.cancel[string(guildID)]
 	delete(m.cancel, string(guildID))
+	var dd *DAVE
 	if clear {
 		delete(m.pending, string(guildID))
+		dd = m.daves[string(guildID)]
+		delete(m.daves, string(guildID))
 	}
 	m.mu.Unlock()
 	if hasCancel {
@@ -221,6 +384,9 @@ func (m *Manager) drop(guildID discord.ID, clear bool) {
 	}
 	if ok {
 		c.Close()
+	}
+	if dd != nil {
+		_ = dd.Close()
 	}
 }
 

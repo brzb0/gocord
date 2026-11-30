@@ -3,6 +3,7 @@ module github.com/brzb0/gocord
 go 1.26.0
 
 require (
+	github.com/brzb0/godave v0.0.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/pion/rtcp v1.2.20
 	github.com/pion/rtp v1.10.6

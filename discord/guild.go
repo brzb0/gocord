@@ -44,6 +44,7 @@ type Guild struct {
 	Large                       bool              `json:"large,omitempty"`
 	Unavailable                 bool              `json:"unavailable,omitempty"`
 	Members                     []Member          `json:"members,omitempty"`
+	VoiceStates                 []VoiceState      `json:"voice_states,omitempty"`
 	Channels                    []Channel         `json:"channels,omitempty"`
 	Threads                     []Channel         `json:"threads,omitempty"`
 	JoinedAt                    *time.Time        `json:"joined_at,omitempty"`

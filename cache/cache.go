@@ -26,6 +26,8 @@ type MemoryCache struct {
 	members     map[string]map[string]*discord.Member
 	roleMu      sync.RWMutex
 	roles       map[string]map[string]*discord.Role
+	voiceMu     sync.RWMutex
+	voices      map[string]map[string]*discord.VoiceState
 	userMu      sync.RWMutex
 	users       map[string]*discord.User
 	selfMu      sync.RWMutex
@@ -38,6 +40,7 @@ func New() *MemoryCache {
 		stamps:    map[string]time.Time{},
 		unavail:   map[string]bool{},
 		chanGuild: map[string]string{},
+		voices:    map[string]map[string]*discord.VoiceState{},
 		channels:  map[string]*discord.Channel{},
 		members:   map[string]map[string]*discord.Member{},
 		users:     map[string]*discord.User{},
@@ -225,6 +228,9 @@ func (c *MemoryCache) RemoveGuild(id discord.ID) {
 	c.memberMu.Lock()
 	victims := c.members[gid]
 	delete(c.members, gid)
+	c.voiceMu.Lock()
+	delete(c.voices, gid)
+	c.voiceMu.Unlock()
 	still := map[string]bool{}
 	for _, ms := range c.members {
 		for uid := range ms {
@@ -360,6 +366,61 @@ func (c *MemoryCache) Role(guildID, roleID discord.ID) (*discord.Role, bool) {
 	defer c.roleMu.RUnlock()
 	r, ok := c.roles[string(guildID)][string(roleID)]
 	return r, ok
+}
+
+// StoreVoiceState upserts one voice state; a copy is stored so the
+// caller cannot mutate cached state.
+func (c *MemoryCache) StoreVoiceState(guildID discord.ID, vs *discord.VoiceState) {
+	if vs == nil {
+		return
+	}
+	cp := *vs
+	c.voiceMu.Lock()
+	defer c.voiceMu.Unlock()
+	if c.voices[string(guildID)] == nil {
+		c.voices[string(guildID)] = map[string]*discord.VoiceState{}
+	}
+	c.voices[string(guildID)][string(vs.UserID)] = &cp
+}
+
+// DeleteVoiceState removes a voice state (user left all voice channels).
+func (c *MemoryCache) DeleteVoiceState(guildID, userID discord.ID) {
+	c.voiceMu.Lock()
+	defer c.voiceMu.Unlock()
+	delete(c.voices[string(guildID)], string(userID))
+}
+
+// SyncVoiceStates replaces a guild's voice map with a fresh snapshot
+// ( GUILD_CREATE carries the full occupant list).
+func (c *MemoryCache) SyncVoiceStates(guildID discord.ID, states []discord.VoiceState) {
+	m := make(map[string]*discord.VoiceState, len(states))
+	for i := range states {
+		cp := states[i]
+		m[string(cp.UserID)] = &cp
+	}
+	c.voiceMu.Lock()
+	defer c.voiceMu.Unlock()
+	c.voices[string(guildID)] = m
+}
+
+// VoiceState returns one user's voice state, if cached.
+func (c *MemoryCache) VoiceState(guildID, userID discord.ID) (*discord.VoiceState, bool) {
+	c.voiceMu.RLock()
+	defer c.voiceMu.RUnlock()
+	vs, ok := c.voices[string(guildID)][string(userID)]
+	return vs, ok
+}
+
+// GuildVoiceStates lists everyone currently in voice for a guild.
+func (c *MemoryCache) GuildVoiceStates(guildID discord.ID) []*discord.VoiceState {
+	c.voiceMu.RLock()
+	defer c.voiceMu.RUnlock()
+	ms := c.voices[string(guildID)]
+	out := make([]*discord.VoiceState, 0, len(ms))
+	for _, vs := range ms {
+		out = append(out, vs)
+	}
+	return out
 }
 
 func (c *MemoryCache) Guilds() []*discord.Guild {

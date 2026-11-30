@@ -353,7 +353,8 @@ func (c *Client) doRaw(ctx context.Context, method, path string, bodyBytes []byt
 		}
 		req, err := http.NewRequestWithContext(ctx, method, baseURL+path, bytes.NewReader(bodyBytes))
 		if err != nil {
-			return err
+			// Paths are pre-escaped, but never leak a raw URL just in case.
+			return sanitizeURLError(err)
 		}
 		req.Header.Set("Authorization", c.token)
 		req.Header.Set("User-Agent", "gocord (https://github.com/brzb0/gocord, v1)")

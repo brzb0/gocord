@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -35,6 +36,7 @@ type Client struct {
 	onPacket   PacketHandler
 	onVideo    VideoPacketHandler
 	onSpeaking func(Speaking)
+	dave       atomic.Pointer[DAVE]
 	once       sync.Once
 }
 
@@ -52,7 +54,7 @@ type VoiceConfig struct {
 func Dial(ctx context.Context, cfg VoiceConfig, onPacket PacketHandler, onSpeaking func(Speaking)) (*Client, error) {
 	wsURL, err := DialVoiceGateway(cfg.Endpoint)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("voice dial: bad endpoint: %w", err)
 	}
 	return dialWithURL(ctx, wsURL, cfg, onPacket, onSpeaking)
 }
@@ -70,7 +72,7 @@ func dialWithURL(ctx context.Context, wsURL string, cfg VoiceConfig, onPacket Pa
 		},
 	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("voice dial: gateway connect: %w", err)
 	}
 	c.gw = gw
 	hctx, hcancel := context.WithTimeout(ctx, 15*time.Second)
@@ -78,7 +80,7 @@ func dialWithURL(ctx context.Context, wsURL string, cfg VoiceConfig, onPacket Pa
 	r, err := c.awaitReady(hctx)
 	if err != nil {
 		gw.Close()
-		return nil, err
+		return nil, fmt.Errorf("voice dial: waiting for ready: %w", err)
 	}
 	if len(r.Modes) == 0 {
 		gw.Close()
@@ -92,39 +94,39 @@ func dialWithURL(ctx context.Context, wsURL string, cfg VoiceConfig, onPacket Pa
 	}
 	if mode == "" {
 		gw.Close()
-		return nil, fmt.Errorf("voice: server requires unsupported mode (got %v)", r.Modes)
+		return nil, fmt.Errorf("voice dial: no common encryption mode (got %v)", r.Modes)
 	}
 	udp, err := DialUDP(r.IP, r.Port, r.SSRC, Key{})
 	if err != nil {
 		gw.Close()
-		return nil, err
+		return nil, fmt.Errorf("voice dial: udp dial %s:%d: %w", r.IP, r.Port, err)
 	}
 	c.udp = udp
 	c.ssrc = r.SSRC
 	addr, port, err := udp.DiscoverIP()
 	if err != nil {
 		c.Close()
-		return nil, err
+		return nil, fmt.Errorf("voice dial: udp discovery: %w", err)
 	}
 	if err := gw.SendSelectProtocol(addr, port, mode); err != nil {
 		c.Close()
-		return nil, err
+		return nil, fmt.Errorf("voice dial: select protocol: %w", err)
 	}
 	sctx, scancel := context.WithTimeout(ctx, 15*time.Second)
 	defer scancel()
 	s, err := c.awaitSessionDescription(sctx)
 	if err != nil {
 		c.Close()
-		return nil, err
+		return nil, fmt.Errorf("voice dial: waiting for session description: %w", err)
 	}
 	if s.Mode != ModeSuffix {
 		c.Close()
-		return nil, fmt.Errorf("voice: unsupported mode %q", s.Mode)
+		return nil, fmt.Errorf("voice dial: unsupported session mode %q", s.Mode)
 	}
 	key, err := KeyFromBytes(s.SecretKey)
 	if err != nil {
 		c.Close()
-		return nil, err
+		return nil, fmt.Errorf("voice dial: bad session key: %w", err)
 	}
 	udp.key = key
 	return c, nil
@@ -203,10 +205,14 @@ func (c *Client) SendRaw(pkt []byte) error {
 	return c.udp.SendRaw(pkt)
 }
 
-// route demultiplexes decrypted packets by SSRC: the dial SSRC is
-// audio, anything else is video. Unknown SSRCs are video by default
-// since audio can only ever come from the negotiated SSRC.
+// route demultiplexes decrypted packets by RTP payload type:
+// opus (PT 120) is audio, anything else goes to the video handler.
+// SSRC is informational here; DAVE joins map SSRC to sender instead.
 func (c *Client) route(p Packet) {
+	if c.dave.Load() != nil {
+		c.routeDAVE(p)
+		return
+	}
 	if p.PT == opusPayload {
 		if c.onPacket != nil {
 			c.onPacket(p)
@@ -217,6 +223,45 @@ func (c *Client) route(p Packet) {
 		c.onVideo(VideoPacketRaw{SSRC: p.SSRC, Sequence: p.Sequence, Timestamp: p.Timestamp, PT: p.PT, Payload: p.Payload, Received: p.Received})
 	}
 }
+
+// routeDAVE decrypts with the DAVE session before dispatching.
+// Unknown SSRCs and undecryptable frames are dropped. Video is decoded
+// with the per-SSRC codec when known, else the session default with
+// VP9/H264 fallbacks (cached per SSRC on first success).
+func (c *Client) routeDAVE(p Packet) {
+	d := c.dave.Load()
+	if d == nil {
+		return
+	}
+	if p.PT == opusPayload {
+		if c.onPacket == nil {
+			return
+		}
+		plain, err := d.UnprotectAudio(p.SSRC, p.Payload)
+		if err != nil {
+			return
+		}
+		p.Payload = plain
+		c.onPacket(p)
+		return
+	}
+	if c.onVideo == nil {
+		return
+	}
+	plain, err := d.UnprotectVideo(p.SSRC, p.Payload, nil)
+	if err != nil {
+		return
+	}
+	c.onVideo(VideoPacketRaw{SSRC: p.SSRC, Sequence: p.Sequence, Timestamp: p.Timestamp, PT: p.PT, Payload: plain, Received: p.Received})
+}
+
+// SetDAVE enables godave end-to-end encryption on this connection
+// (nil disables it). With DAVE active, send pre-encrypted frames via
+// DAVE.ProtectAudio/ProtectVideo and route() delivers decrypted payloads.
+func (c *Client) SetDAVE(d *DAVE) { c.dave.Store(d) }
+
+// DAVE returns the active DAVE session, if any.
+func (c *Client) DAVE() *DAVE { return c.dave.Load() }
 
 // Run starts the gateway heartbeat loop and the UDP read loop.
 // onError is called at most once even if both halves fail.
