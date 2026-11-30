@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.1]
+
+### Fixed
+- Test race in voice handshake test (atomic opcode capture, found via -race on WSL)
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

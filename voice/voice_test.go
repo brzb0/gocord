@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -312,7 +313,7 @@ func TestVideoDecryptRoundtrip(t *testing.T) {
 
 func TestGatewayIdentify(t *testing.T) {
 	up := websocket.Upgrader{}
-	var gotOp int
+	var gotOp atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws, err := up.Upgrade(w, r, nil)
 		if err != nil {
@@ -324,7 +325,7 @@ func TestGatewayIdentify(t *testing.T) {
 		if err := ws.ReadJSON(&env); err != nil {
 			return
 		}
-		gotOp = env.Op
+		gotOp.Store(int32(env.Op))
 	}))
 	defer srv.Close()
 	wsURL := "ws" + srv.URL[len("http"):] + "/"
@@ -335,7 +336,7 @@ func TestGatewayIdentify(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Close()
-	if gotOp != OpIdentify {
-		t.Fatalf("op %d", gotOp)
+	if gotOp.Load() != int32(OpIdentify) {
+		t.Fatalf("op %d", gotOp.Load())
 	}
 }
